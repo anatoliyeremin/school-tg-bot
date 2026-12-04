@@ -167,3 +167,70 @@ async def test_auto_dev_admins_grants_first_two_users_only(tmp_path) -> None:
     assert u1.is_admin is True and u1.role == "admin"
     assert u2.is_admin is True and u2.role == "admin"
     assert u3.is_admin is False and u3.role == "student"
+
+
+@pytest.mark.asyncio
+async def test_maintain_auto_tunnel_recovers_url_and_menu_button(tmp_path) -> None:
+    import asyncio
+
+    from src.bot.app import maintain_auto_tunnel
+    from src.bot.middlewares import ContextMiddleware
+
+    db_path = tmp_path / "tunnel.db"
+    repo = SchoolRepository(db_path)
+    await repo.init_db()
+    cfg = Config(bot_token="123:test", admin_ids=set(), db_path=db_path)
+    mw = ContextMiddleware(repo, cfg, webapp_url=None)
+
+    menu_calls = []
+
+    class _FakeBot:
+        async def set_chat_menu_button(self, *, menu_button):
+            menu_calls.append(menu_button.web_app.url)
+
+    class _FakeProc:
+        def __init__(self):
+            self.returncode = None
+            self.terminated = False
+
+        def terminate(self):
+            self.terminated = True
+            self.returncode = 0
+
+        async def wait(self):
+            return 0
+
+    attempts = 0
+    fake_proc = _FakeProc()
+
+    async def _fake_starter(port: int):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return None, None
+        return fake_proc, "https://recovered.trycloudflare.com"
+
+    task = asyncio.create_task(
+        maintain_auto_tunnel(
+            _FakeBot(),  # type: ignore[arg-type]
+            mw,
+            8080,
+            initial_proc=None,
+            initial_url=None,
+            retry_delay=0.01,
+            check_interval=0.01,
+            starter=_fake_starter,
+        )
+    )
+    for _ in range(40):
+        if mw.webapp_url == "https://recovered.trycloudflare.com":
+            break
+        await asyncio.sleep(0.01)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert mw.webapp_url == "https://recovered.trycloudflare.com"
+    assert menu_calls == ["https://recovered.trycloudflare.com"]
+    assert fake_proc.terminated is True

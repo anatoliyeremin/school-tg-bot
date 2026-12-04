@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any, Awaitable, Callable
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -33,9 +34,15 @@ async def ensure_initial_seed(repo: SchoolRepository, config: Config) -> bool:
     return True
 
 
-def create_dispatcher(repo: SchoolRepository, config: Config, webapp_url: str | None = None) -> Dispatcher:
+def create_dispatcher(
+    repo: SchoolRepository,
+    config: Config,
+    webapp_url: str | None = None,
+    *,
+    middleware: ContextMiddleware | None = None,
+) -> Dispatcher:
     dp = Dispatcher(storage=MemoryStorage())
-    dp.update.middleware(ContextMiddleware(repo, config, webapp_url=webapp_url))
+    dp.update.middleware(middleware or ContextMiddleware(repo, config, webapp_url=webapp_url))
 
     dp.include_router(common.router)
     dp.include_router(admin_data.router)
@@ -44,6 +51,61 @@ def create_dispatcher(repo: SchoolRepository, config: Config, webapp_url: str | 
     dp.include_router(viewer.router)
     dp.include_router(widgets.router)
     return dp
+
+
+async def maintain_auto_tunnel(
+    bot: Bot,
+    middleware: ContextMiddleware,
+    port: int,
+    *,
+    initial_proc: Any = None,
+    initial_url: str | None = None,
+    retry_delay: float = 20.0,
+    check_interval: float = 5.0,
+    starter: Callable[[int], Awaitable[tuple[Any, str | None]]] = start_auto_tunnel,
+) -> None:
+    """Keep the Mini App HTTPS tunnel alive and refresh Telegram MenuButtonWebApp on recovery."""
+    proc = initial_proc
+    url = initial_url
+    try:
+        while True:
+            if proc is not None and proc.returncode is None:
+                await asyncio.sleep(check_interval)
+                continue
+
+            if proc is not None:
+                logging.warning("Туннель Mini App завершился (код %s), перезапуск...", proc.returncode)
+                await stop_tunnel(proc)
+                proc = None
+                url = None
+
+            await asyncio.sleep(retry_delay)
+            try:
+                new_proc, new_url = await starter(port)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logging.warning("Ошибка перезапуска туннеля Mini App: %s", exc)
+                continue
+
+            if new_url:
+                proc, url = new_proc, new_url
+                middleware.webapp_url = new_url
+                try:
+                    await bot.set_chat_menu_button(
+                        menu_button=MenuButtonWebApp(text="📱 Расписание", web_app=WebAppInfo(url=new_url))
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logging.warning("Туннель восстановлен, но не удалось обновить MenuButtonWebApp: %s", exc)
+                logging.info("✅ Туннель Mini App восстановлен: %s", new_url)
+            else:
+                if new_proc is not None:
+                    await stop_tunnel(new_proc)
+                middleware.webapp_url = url
+    finally:
+        await stop_tunnel(proc)
 
 
 async def run_polling_with_retry(
@@ -103,20 +165,37 @@ async def run_bot(config: Config | None = None) -> None:
     logging.info("Локальный сервер Mini App запущен на http://127.0.0.1:%d", cfg.webapp_port)
 
     tunnel_proc = None
+    tunnel_task: asyncio.Task[None] | None = None
     webapp_url = cfg.webapp_url
     if not webapp_url:
         tunnel_proc, webapp_url = await start_auto_tunnel(cfg.webapp_port)
 
-    dp = create_dispatcher(repo, cfg, webapp_url=webapp_url)
+    middleware = ContextMiddleware(repo, cfg, webapp_url=webapp_url)
+    dp = create_dispatcher(repo, cfg, webapp_url=webapp_url, middleware=middleware)
+
+    if not cfg.webapp_url:
+        tunnel_task = asyncio.create_task(
+            maintain_auto_tunnel(
+                bot,
+                middleware,
+                cfg.webapp_port,
+                initial_proc=tunnel_proc,
+                initial_url=webapp_url,
+            )
+        )
 
     try:
         if webapp_url:
             logging.info("Telegram Mini App URL активен: %s", webapp_url)
         else:
-            logging.warning("Mini App URL не задан и cloudflared недоступен — работают текстовые HTML-карточки.")
+            logging.warning("Mini App URL пока недоступен — фоновая задача будет повторять запуск туннеля.")
 
         await run_polling_with_retry(dp, bot, webapp_url=webapp_url)
     finally:
-        await stop_tunnel(tunnel_proc)
+        if tunnel_task is not None:
+            tunnel_task.cancel()
+            await asyncio.gather(tunnel_task, return_exceptions=True)
+        else:
+            await stop_tunnel(tunnel_proc)
         await runner.cleanup()
         await bot.session.close()
