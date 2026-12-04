@@ -1,16 +1,23 @@
 from __future__ import annotations
 
 import html
-from datetime import date
+from datetime import date, datetime
 
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    WebAppInfo,
+)
 
 from src.bot.keyboards import build_main_menu, build_paginated_keyboard, build_role_keyboard
 from src.bot.widget_sender import send_widget_or_fallback
-from src.db.repository import SchoolRepository
-from src.domain.models import BotUser
+from src.db.repository import SchoolRepository, format_feedback_markdown
+from src.domain.models import BotUser, FeedbackItem
 from src.services.schedule_view import format_bells_text, format_canteen_text, split_telegram_text
 from src.services.widgets import build_bells_and_canteen_widget
 
@@ -234,4 +241,66 @@ async def msg_canteen(message: Message, repo: SchoolRepository) -> None:
         html=w_html,
         caption=w_cap,
         fallback_text=format_canteen_text(assignments),
+    )
+
+
+@router.message(Command("idea", "feedback"))
+async def cmd_idea(message: Message, bot_user: BotUser, repo: SchoolRepository) -> None:
+    raw = (message.text or "").strip()
+    parts = raw.split(maxsplit=1)
+    body = parts[1].strip() if len(parts) > 1 else ""
+    if not body:
+        await message.answer(
+            "💡 <b>Идея или замечание по боту</b>\n\n"
+            "Напишите после команды текст, например:\n"
+            "<code>/idea добавить фильтр по этажам</code>\n\n"
+            "Или откройте Mini App и нажмите кнопку <b>💡</b> в правом верхнем углу (либо <code>••• → Настройки</code>) — там сразу подставится текущий экран."
+        )
+        return
+    saved = await repo.add_feedback(
+        FeedbackItem(
+            created_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
+            user_id=bot_user.user_id,
+            username=bot_user.username,
+            user_name=bot_user.full_name or "",
+            user_role=bot_user.role,
+            category="feature",
+            priority="normal",
+            screen_context="Чат бота (/idea)",
+            title=body[:140],
+            details="" if len(body) <= 140 else body,
+        )
+    )
+    await message.answer(
+        f"✅ Заметка <b>#{saved.id}</b> сохранена!\n"
+        f"<blockquote>{html.escape(saved.title)}</blockquote>"
+    )
+
+
+@router.message(Command("ideas"))
+async def cmd_ideas(message: Message, bot_user: BotUser, repo: SchoolRepository) -> None:
+    if not bot_user.is_admin:
+        await message.answer("⛔️ Список всех заметок доступен только администратору.")
+        return
+    items = await repo.list_feedback(limit=200)
+    if not items:
+        await message.answer("💡 Пока нет ни одной сохранённой идеи или замечания.")
+        return
+    counts: dict[str, int] = {"new": 0, "planned": 0, "done": 0, "rejected": 0}
+    for it in items:
+        counts[it.status] = counts.get(it.status, 0) + 1
+    top_lines = [
+        f"• <b>#{it.id}</b> [{html.escape(it.status)}] {html.escape(it.title)} "
+        f"<i>({html.escape(it.screen_context or '—')})</i>"
+        for it in items[:10]
+    ]
+    await message.answer(
+        "💡 <b>Идеи и заметки из бота</b>\n"
+        f"Всего: <b>{len(items)}</b> · новых: <b>{counts['new']}</b> · в работе: <b>{counts['planned']}</b> · сделано: <b>{counts['done']}</b>\n\n"
+        "<blockquote>" + "\n".join(top_lines) + "</blockquote>"
+    )
+    md_bytes = format_feedback_markdown(items).encode("utf-8")
+    await message.answer_document(
+        BufferedInputFile(md_bytes, filename="feedback_inbox.md"),
+        caption="📥 Полная выгрузка заметок (Markdown).",
     )

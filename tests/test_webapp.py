@@ -112,6 +112,14 @@ async def test_webapp_endpoints_and_admin_auth(tmp_path) -> None:
     assert "noReplacement" in r_idx.text
     assert "doSwap" in r_idx.text
     assert "broadcastSubs" in r_idx.text
+    assert "feedbackOpenBtn" in r_idx.text
+    assert "SettingsButton" in r_idx.text
+    assert "exportTemplateCurrent" in r_idx.text
+    assert "exportTemplateEmpty" in r_idx.text
+    assert "data-pick-class" in r_idx.text
+    assert "data-pick-room" in r_idx.text
+    assert "Поиск класса" in r_idx.text
+    assert "Поиск кабинета" in r_idx.text
 
     r_boot = await _dispatch(app, "GET", "/api/bootstrap", headers=admin_hdr)
     assert r_boot.status == 200
@@ -263,3 +271,82 @@ async def test_webapp_endpoints_and_admin_auth(tmp_path) -> None:
     )
     assert r_gen.status == 200
     assert json.loads(r_gen.text)["ok"] is True
+
+    # Current-DB filled template vs empty template + send-to-chat
+    r_tpl_cur = await _dispatch(app, "GET", "/api/export/template.xlsx?mode=current")
+    assert r_tpl_cur.status == 200
+    wb_cur = load_workbook(io.BytesIO(r_tpl_cur.body))
+    cur_cls_rows = [r[0] for r in wb_cur["Классы"].iter_rows(min_row=2, values_only=True) if r and r[0]]
+    assert "5А" in cur_cls_rows
+
+    r_tpl_empty = await _dispatch(app, "GET", "/api/export/template.xlsx?mode=empty")
+    assert r_tpl_empty.status == 200
+    wb_empty = load_workbook(io.BytesIO(r_tpl_empty.body))
+    empty_cls_rows = [r[0] for r in wb_empty["Классы"].iter_rows(min_row=2, values_only=True) if r and r[0]]
+    assert len(empty_cls_rows) == 2
+
+    r_tpl_chat = await _dispatch(
+        app,
+        "POST",
+        "/api/export/template-to-chat",
+        headers=admin_hdr,
+        json_body={"mode": "current"},
+    )
+    assert r_tpl_chat.status == 200
+    assert json.loads(r_tpl_chat.text)["filename"] == "shablon_tekushchaya_baza.xlsx"
+
+    # Feedback creation, user isolation, admin export token, and Telegram chat export
+    r_fb_s = await _dispatch(
+        app,
+        "POST",
+        "/api/feedback",
+        headers=student_hdr,
+        json_body={
+            "category": "ui",
+            "priority": "normal",
+            "screen_context": "Расписание → Класс 5А",
+            "title": "Подсветка каникул",
+            "details": "Показывать дату окончания четверти",
+        },
+    )
+    assert r_fb_s.status == 200
+
+    r_fb_a = await _dispatch(
+        app,
+        "POST",
+        "/api/feedback",
+        headers=admin_hdr,
+        json_body={
+            "category": "feature",
+            "priority": "high",
+            "screen_context": "Учебный год → Excel",
+            "title": "Импорт из 1С XML",
+            "details": "Нужен разбор выгрузки из 1С",
+        },
+    )
+    assert r_fb_a.status == 200
+
+    r_list_s = await _dispatch(app, "GET", "/api/feedback", headers=student_hdr)
+    assert r_list_s.status == 200
+    assert len(json.loads(r_list_s.text)["items"]) == 1
+
+    r_list_a = await _dispatch(app, "GET", "/api/feedback", headers=admin_hdr)
+    assert r_list_a.status == 200
+    assert len(json.loads(r_list_a.text)["items"]) == 2
+
+    import hashlib
+    import hmac as _hmac
+
+    exp_tok = _hmac.new(token.encode("utf-8"), b"feedback-export", hashlib.sha256).hexdigest()
+    r_exp_md = await _dispatch(
+        app,
+        "GET",
+        "/api/admin/feedback?format=md",
+        headers={"X-Admin-Export-Token": exp_tok},
+    )
+    assert r_exp_md.status == 200
+    assert "Импорт из 1С XML" in r_exp_md.text
+
+    r_fb_chat = await _dispatch(app, "POST", "/api/admin/feedback/send-to-chat", headers=admin_hdr, json_body={})
+    assert r_fb_chat.status == 200
+    assert json.loads(r_fb_chat.text)["count"] == 2

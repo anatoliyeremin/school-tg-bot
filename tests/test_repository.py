@@ -6,8 +6,8 @@ import pytest
 from src.bot.app import create_dispatcher, run_polling_with_retry
 from src.config import Config
 from src.data.school_seed import build_seed_data
-from src.db.repository import SchoolRepository
-from src.domain.models import BotUser, CurriculumItem, DailyOverride, Room, SchoolClass, ShortenedDayConfig, SolverSettings, Teacher
+from src.db.repository import SchoolRepository, format_feedback_markdown
+from src.domain.models import BotUser, CurriculumItem, DailyOverride, FeedbackItem, Room, SchoolClass, ShortenedDayConfig, SolverSettings, Teacher
 from src.services.schedule_view import get_effective_day_schedule
 from src.solver.scheduler import solve_schedule
 
@@ -118,3 +118,28 @@ async def test_sqlite_migration_crud_and_retry_polling(tmp_path) -> None:
     dp = _FlakyDP()
     await run_polling_with_retry(dp, _DummyBot(), webapp_url=None, retry_delays=(0.01,))
     assert dp.calls == 2
+
+    # Verify feedback inbox SQLite + JSONL persistence
+    saved_fb = await repo.add_feedback(
+        FeedbackItem(
+            created_at="2026-12-05 01:05",
+            user_id=42,
+            username="tester",
+            user_name="Тестер",
+            user_role="admin",
+            category="feature",
+            priority="high",
+            screen_context="Расписание → Вся школа",
+            title="Добавить фильтр по этажам",
+            details="Очень удобно искать кабинеты по этажу",
+        )
+    )
+    assert saved_fb.id == 1
+    assert len(await repo.list_feedback()) == 1
+    updated_fb = await repo.update_feedback_status(1, "planned", admin_note="В работе")
+    assert updated_fb is not None and updated_fb.status == "planned"
+    inbox_file = tmp_path / "feedback_inbox.jsonl"
+    assert inbox_file.exists()
+    assert "Добавить фильтр по этажам" in inbox_file.read_text(encoding="utf-8")
+    md_out = format_feedback_markdown(await repo.list_feedback())
+    assert "Добавить фильтр по этажам" in md_out

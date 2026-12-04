@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +14,7 @@ from aiohttp import web
 
 from src.bot.handlers.admin_ops import broadcast_day_substitutions
 from src.config import Config
-from src.db.repository import SchoolRepository
+from src.db.repository import SchoolRepository, format_feedback_markdown
 from src.domain.bells import get_day_bells, global_to_shift_lesson
 from src.domain.constants import (
     DAY_NAMES_RU,
@@ -21,7 +24,7 @@ from src.domain.constants import (
     get_shift_for_grade,
     parse_grade_from_class_name,
 )
-from src.domain.models import CurriculumItem, Room, SchoolClass, ShortenedDayConfig, Teacher
+from src.domain.models import CurriculumItem, FeedbackItem, Room, SchoolClass, ShortenedDayConfig, Teacher
 from src.services.canteen import build_canteen_schedule
 from src.services.excel_io import (
     export_schedule_workbook,
@@ -71,12 +74,22 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
         return {
             "authenticated": True,
             "user_id": uid,
-            "full_name": db_user.full_name if db_user else tg_user.get("first_name", ""),
+            "username": tg_user.get("username") or (db_user.username if db_user else None),
+            "full_name": (db_user.full_name if db_user and db_user.full_name else tg_user.get("first_name", "")),
             "is_admin": is_admin,
             "role": db_user.role if db_user else ("admin" if is_admin else "student"),
             "class_name": db_user.class_name if db_user else None,
             "teacher_name": db_user.teacher_name if db_user else None,
         }
+
+    def _feedback_export_token() -> str:
+        return hmac.new(config.bot_token.encode("utf-8"), b"feedback-export", hashlib.sha256).hexdigest()
+
+    async def _require_admin_or_export_token(request: web.Request) -> dict:
+        exp_hdr = request.headers.get("X-Admin-Export-Token", "") or request.query.get("token", "")
+        if exp_hdr and config.bot_token and hmac.compare_digest(exp_hdr, _feedback_export_token()):
+            return {"authenticated": True, "is_admin": True, "user_id": 0}
+        return await _require_admin(request)
 
     async def _require_admin(request: web.Request) -> dict:
         user_info = await _resolve_request_user(request)
@@ -565,15 +578,64 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
     # ------------------------------------------------------------------
     # Admin: «Учебный год» (Dictionaries, Excel preview/save, Solve)
     # ------------------------------------------------------------------
+    async def _build_template_bytes(mode: str) -> tuple[bytes, str, str]:
+        mode_norm = mode.strip().lower()
+        if mode_norm == "empty":
+            return (
+                generate_template_workbook(prefilled=False),
+                "shablon_empty.xlsx",
+                "📄 Пустой Excel-шаблон для заполнения.",
+            )
+        if mode_norm == "current":
+            classes = await repo.get_classes()
+            if classes:
+                rooms = await repo.get_rooms()
+                teachers = await repo.get_teachers()
+                curriculum = await repo.get_curriculum()
+                settings = await repo.get_settings()
+                return (
+                    generate_template_workbook(
+                        prefilled=True,
+                        classes=classes,
+                        rooms=rooms,
+                        teachers=teachers,
+                        curriculum=curriculum,
+                        settings=settings,
+                    ),
+                    "shablon_tekushchaya_baza.xlsx",
+                    "📥 Заполненный шаблон (актуальные классы, кабинеты, учителя, учебный план и настройки из базы).",
+                )
+        return (
+            generate_template_workbook(prefilled=True),
+            "shablon_school.xlsx",
+            "📥 Заполненный шаблон исходных данных (45 классов).",
+        )
+
     async def handle_export_template(request: web.Request) -> web.Response:
-        mode = request.query.get("mode", "prefilled").strip().lower()
-        xlsx_bytes = generate_template_workbook(prefilled=(mode != "empty"))
-        fname = "shablon_empty.xlsx" if mode == "empty" else "shablon_school.xlsx"
+        mode = request.query.get("mode", "current").strip().lower()
+        xlsx_bytes, fname, _ = await _build_template_bytes(mode)
         return web.Response(
             body=xlsx_bytes,
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f'attachment; filename="{fname}"', "Cache-Control": "no-store"},
         )
+
+    async def handle_export_template_to_chat(request: web.Request) -> web.Response:
+        user_info = await _resolve_request_user(request)
+        if not user_info.get("authenticated") or not user_info.get("user_id"):
+            return web.json_response({"error": "Требуется авторизация через Telegram"}, status=401)
+        tg_bot = app.get(BOT_KEY)
+        if tg_bot is None:
+            return web.json_response({"error": "Бот недоступен для отправки в чат"}, status=503)
+        payload = await request.json() if request.can_read_body else {}
+        mode = str(payload.get("mode", "current")).strip().lower()
+        xlsx_bytes, fname, caption = await _build_template_bytes(mode)
+        await tg_bot.send_document(
+            user_info["user_id"],
+            BufferedInputFile(xlsx_bytes, filename=fname),
+            caption=caption,
+        )
+        return web.json_response({"ok": True, "filename": fname})
 
     async def handle_admin_year_get(request: web.Request) -> web.Response:
         await _require_admin(request)
@@ -1063,6 +1125,90 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
         sent_count = await broadcast_day_substitutions(tg_bot, repo, date_str)
         return web.json_response({"ok": True, "sent": sent_count})
 
+    # ------------------------------------------------------------------
+    # Feedback / Feature Requests Inbox
+    # ------------------------------------------------------------------
+    async def handle_feedback_create(request: web.Request) -> web.Response:
+        user_info = await _resolve_request_user(request)
+        if not user_info.get("authenticated") or not user_info.get("user_id"):
+            return web.json_response({"error": "Требуется авторизация через Telegram"}, status=401)
+        payload = await request.json()
+        title = str(payload.get("title") or "").strip()
+        if not title:
+            return web.json_response({"error": "Опишите идею или замечание"}, status=400)
+        cat = str(payload.get("category") or "feature").strip()
+        if cat not in {"feature", "ui", "bug", "question"}:
+            cat = "feature"
+        prio = str(payload.get("priority") or "normal").strip()
+        if prio not in {"low", "normal", "high"}:
+            prio = "normal"
+        ctx = str(payload.get("screen_context") or "").strip()[:180]
+        details = str(payload.get("details") or "").strip()[:2000]
+        item = FeedbackItem(
+            created_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
+            user_id=int(user_info["user_id"]),
+            username=user_info.get("username"),
+            user_name=str(user_info.get("full_name") or ""),
+            user_role=str(user_info.get("role") or "student"),
+            category=cat,
+            priority=prio,
+            screen_context=ctx,
+            title=title[:180],
+            details=details,
+        )
+        saved = await repo.add_feedback(item)
+        return web.json_response({"ok": True, "item": saved.model_dump()})
+
+    async def handle_feedback_list(request: web.Request) -> web.Response:
+        user_info = await _resolve_request_user(request)
+        if not user_info.get("authenticated") or not user_info.get("user_id"):
+            return web.json_response({"error": "Требуется авторизация через Telegram"}, status=401)
+        status_f = request.query.get("status", "").strip() or None
+        uid_filter = None if user_info.get("is_admin") else int(user_info["user_id"])
+        items = await repo.list_feedback(user_id=uid_filter, status=status_f, limit=200)
+        return web.json_response({"items": [it.model_dump() for it in items]})
+
+    async def handle_admin_feedback_get(request: web.Request) -> web.Response:
+        await _require_admin_or_export_token(request)
+        status_f = request.query.get("status", "").strip() or None
+        fmt = request.query.get("format", "json").strip().lower()
+        items = await repo.list_feedback(status=status_f, limit=500)
+        if fmt == "md":
+            return web.Response(
+                text=format_feedback_markdown(items),
+                content_type="text/markdown",
+                charset="utf-8",
+                headers={"Cache-Control": "no-store"},
+            )
+        return web.json_response({"items": [it.model_dump() for it in items]})
+
+    async def handle_admin_feedback_status(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json()
+        item_id = int(payload.get("id") or 0)
+        status = str(payload.get("status") or "").strip()
+        if not item_id or status not in {"new", "planned", "done", "rejected"}:
+            return web.json_response({"error": "Некорректный id или статус"}, status=400)
+        admin_note = str(payload["admin_note"]).strip() if "admin_note" in payload and payload["admin_note"] is not None else None
+        updated = await repo.update_feedback_status(item_id, status, admin_note=admin_note)
+        if not updated:
+            return web.json_response({"error": "Заметка не найдена"}, status=404)
+        return web.json_response({"ok": True, "item": updated.model_dump()})
+
+    async def handle_admin_feedback_send_to_chat(request: web.Request) -> web.Response:
+        user_info = await _require_admin(request)
+        tg_bot = app.get(BOT_KEY)
+        if tg_bot is None:
+            return web.json_response({"error": "Бот недоступен для отправки в чат"}, status=503)
+        items = await repo.list_feedback(limit=500)
+        md_bytes = format_feedback_markdown(items).encode("utf-8")
+        await tg_bot.send_document(
+            user_info["user_id"],
+            BufferedInputFile(md_bytes, filename="feedback_inbox.md"),
+            caption=f"💡 Выгрузка заметок и идей ({len(items)} шт.).",
+        )
+        return web.json_response({"ok": True, "count": len(items)})
+
     app.router.add_get("/", handle_index)
     app.router.add_get("/api/health", handle_health)
     app.router.add_get("/api/bootstrap", handle_bootstrap)
@@ -1072,6 +1218,7 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
     app.router.add_get("/api/schedule/school", handle_school_schedule)
     app.router.add_get("/api/export/school.xlsx", handle_export_school_xlsx)
     app.router.add_get("/api/export/template.xlsx", handle_export_template)
+    app.router.add_post("/api/export/template-to-chat", handle_export_template_to_chat)
     app.router.add_post("/api/export/school-to-chat", handle_export_school_to_chat)
     app.router.add_get("/api/bells", handle_bells)
     app.router.add_get("/api/substitutions", handle_substitutions)
@@ -1094,4 +1241,9 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
     app.router.add_post("/api/admin/day/no-replacement", handle_admin_day_no_replacement)
     app.router.add_post("/api/admin/day/swap", handle_admin_day_swap)
     app.router.add_post("/api/admin/day/broadcast", handle_admin_day_broadcast)
+    app.router.add_post("/api/feedback", handle_feedback_create)
+    app.router.add_get("/api/feedback", handle_feedback_list)
+    app.router.add_get("/api/admin/feedback", handle_admin_feedback_get)
+    app.router.add_post("/api/admin/feedback/status", handle_admin_feedback_status)
+    app.router.add_post("/api/admin/feedback/send-to-chat", handle_admin_feedback_send_to_chat)
     return app

@@ -207,3 +207,19 @@ class BotUser(BaseModel):
     teacher_name: str | None = None
     is_admin: bool = False
     notifications_enabled: bool = True
+
+
+class FeedbackItem(BaseModel):
+    id: int | None = None
+    created_at: str
+    user_id: int
+    username: str | None = None
+    user_name: str = ""
+    user_role: str = "student"
+    category: Literal["feature", "ui", "bug", "question"] = "feature"
+    priority: Literal["low", "normal", "high"] = "normal"
+    screen_context: str = ""
+    title: str
+    details: str = ""
+    status: Literal["new", "planned", "done", "rejected"] = "new"
+    admin_note: str = ""

@@ -11,6 +11,7 @@ from src.domain.models import (
     CanteenAssignment,
     CurriculumItem,
     DailyOverride,
+    FeedbackItem,
     Room,
     ScheduledLesson,
     SchoolClass,
@@ -157,6 +158,23 @@ class SchoolRepository:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS feedback_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    username TEXT,
+                    user_name TEXT NOT NULL DEFAULT '',
+                    user_role TEXT NOT NULL DEFAULT 'student',
+                    category TEXT NOT NULL DEFAULT 'feature',
+                    priority TEXT NOT NULL DEFAULT 'normal',
+                    screen_context TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL,
+                    details TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'new',
+                    admin_note TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback_items(status, id DESC);
                 """
             )
             migrations = [
@@ -841,3 +859,136 @@ class SchoolRepository:
                 (settings.model_dump_json(),),
             )
             await db.commit()
+
+    # ------------------------------------------------------------------
+    # Feedback & Feature Requests Inbox
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_feedback(r: aiosqlite.Row) -> FeedbackItem:
+        return FeedbackItem(
+            id=r["id"],
+            created_at=r["created_at"],
+            user_id=r["user_id"],
+            username=r["username"],
+            user_name=r["user_name"],
+            user_role=r["user_role"],
+            category=r["category"],
+            priority=r["priority"],
+            screen_context=r["screen_context"],
+            title=r["title"],
+            details=r["details"],
+            status=r["status"],
+            admin_note=r["admin_note"],
+        )
+
+    async def _sync_feedback_jsonl(self) -> None:
+        items = await self.list_feedback(limit=1000)
+        inbox_path = Path(self.db_path).parent / "feedback_inbox.jsonl"
+        try:
+            inbox_path.parent.mkdir(parents=True, exist_ok=True)
+            lines = [item.model_dump_json() for item in items]
+            inbox_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        except OSError:
+            pass
+
+    async def add_feedback(self, item: FeedbackItem) -> FeedbackItem:
+        async with aiosqlite.connect(self.db_path) as db:
+            cur = await db.execute(
+                """INSERT INTO feedback_items
+                   (created_at, user_id, username, user_name, user_role, category, priority, screen_context, title, details, status, admin_note)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    item.created_at,
+                    item.user_id,
+                    item.username,
+                    item.user_name,
+                    item.user_role,
+                    item.category,
+                    item.priority,
+                    item.screen_context,
+                    item.title,
+                    item.details,
+                    item.status,
+                    item.admin_note,
+                ),
+            )
+            item_id = cur.lastrowid
+            await db.commit()
+        saved = item.model_copy(update={"id": item_id})
+        await self._sync_feedback_jsonl()
+        return saved
+
+    async def list_feedback(
+        self,
+        *,
+        user_id: int | None = None,
+        status: str | None = None,
+        limit: int = 200,
+    ) -> list[FeedbackItem]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params.append(user_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        sql = f"SELECT * FROM feedback_items {where} ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(sql, tuple(params)) as cur:
+                rows = await cur.fetchall()
+        return [self._row_to_feedback(r) for r in rows]
+
+    async def update_feedback_status(
+        self,
+        item_id: int,
+        status: str,
+        admin_note: str | None = None,
+    ) -> FeedbackItem | None:
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            if admin_note is not None:
+                await db.execute(
+                    "UPDATE feedback_items SET status = ?, admin_note = ? WHERE id = ?",
+                    (status, admin_note, item_id),
+                )
+            else:
+                await db.execute(
+                    "UPDATE feedback_items SET status = ? WHERE id = ?",
+                    (status, item_id),
+                )
+            await db.commit()
+            async with db.execute("SELECT * FROM feedback_items WHERE id = ?", (item_id,)) as cur:
+                r = await cur.fetchone()
+        await self._sync_feedback_jsonl()
+        return self._row_to_feedback(r) if r else None
+
+
+def format_feedback_markdown(items: list[FeedbackItem]) -> str:
+    """Format stored feedback/feature items into clean Markdown for export or agent review."""
+    cat_labels = {"feature": "Новая фича", "ui": "UI / UX", "bug": "Баг", "question": "Вопрос"}
+    prio_labels = {"high": "Срочно", "normal": "Важно", "low": "Потом"}
+    st_labels = {"new": "Новая", "planned": "В работе", "done": "Сделано", "rejected": "Отклонено"}
+    lines = ["# Заметки и идеи из School-tg-bot", ""]
+    if not items:
+        lines.append("_Пока нет ни одной заметки._")
+        return "\n".join(lines)
+    for it in items:
+        who = it.user_name or (f"@{it.username}" if it.username else f"id:{it.user_id}")
+        if it.username and it.user_name:
+            who = f"{it.user_name} (@{it.username})"
+        lines.append(
+            f"## #{it.id or 0} [{st_labels.get(it.status, it.status)}] "
+            f"({cat_labels.get(it.category, it.category)} · {prio_labels.get(it.priority, it.priority)}) — {it.title}"
+        )
+        lines.append(f"- **Экран:** {it.screen_context or 'не указан'}")
+        lines.append(f"- **Автор:** {who} ({it.user_role}) · **Дата:** {it.created_at}")
+        if it.details:
+            lines.append(f"- **Подробности:** {it.details}")
+        if it.admin_note:
+            lines.append(f"- **Заметка админа:** {it.admin_note}")
+        lines.append("")
+    return "\n".join(lines)

@@ -118,8 +118,16 @@ def _parse_days_list(val: object) -> list[int]:
     return sorted(set(result))
 
 
-def generate_template_workbook(prefilled: bool = False) -> bytes:
-    """Create a styled .xlsx input template (empty with instructions or prefilled with the 45-class seed)."""
+def generate_template_workbook(
+    prefilled: bool = False,
+    *,
+    classes: list[SchoolClass] | None = None,
+    rooms: list[Room] | None = None,
+    teachers: list[Teacher] | None = None,
+    curriculum: list[CurriculumItem] | None = None,
+    settings: SolverSettings | None = None,
+) -> bytes:
+    """Create a styled .xlsx input template (empty, demo 45-class seed, or populated from current DB)."""
     wb = Workbook()
     ws_info = wb.active
     ws_info.title = "Инструкция"
@@ -127,8 +135,8 @@ def generate_template_workbook(prefilled: bool = False) -> bytes:
         ("Шаблон исходных данных для школьного расписания", ""),
         ("Лист «Классы»", "Укажите названия классов (например 5А, 6Б, 10В). Смена (5,9,10,11 -> 1; 6,7,8 -> 2) и макс. уроков/день определяются автоматически."),
         ("Лист «Кабинеты»", "Номер кабинета, этаж, основной тип (general, gym, chemistry, physics, informatics, technology, foreign_lang, music, art, biology, obzr), доп. типы через запятую, вместимость (классов одновременно)."),
-        ("Лист «Учителя»", "ФИО, предметы через запятую, закрепленный кабинет, макс. часов/день, желаемый выходной (Пн–Пт), желаемые легкие дни (Пн,Чт), недоступные дни, предпочтительная смена (1 или 2)."),
-        ("Лист «Учебный_план»", "Класс, предмет, часов в неделю, Учитель 1, Деление (Да/Нет), Учитель 2, Обязательная пара (Да/Нет), Макс. в день (по умолч. 2), Фикс. день (Пн–Пт), Фикс. слот (1..13)."),
+        ("Лист «Учителя»", "ФИО, предметы, закреплённый кабинет, макс. часов/день, желаемый выходной (Пн–Пт), лёгкие дни, недоступные дни, предпочт. смена, макс. часов/неделю, классное руководство."),
+        ("Лист «Учебный_план»", "Класс, предмет, часов/неделю, Учитель 1, Деление (Да/Нет), Учитель 2, Пара (Да/Нет), Макс. в день, Фикс. день (Пн–Пт), Фикс. слот (1..13), Обяз_кабинет_1, Обяз_кабинет_2."),
         ("Лист «Настройки»", "sanpin_enabled (Да/Нет), canteen_tables (число столов в столовой, по умолч. 8), solver_time_limit (сек)."),
     ]
     for r_idx, (title, desc) in enumerate(instructions, start=1):
@@ -139,7 +147,17 @@ def generate_template_workbook(prefilled: bool = False) -> bytes:
     ws_info.column_dimensions["A"].width = 28
     ws_info.column_dimensions["B"].width = 95
 
-    classes, rooms, teachers, curriculum = build_seed_data() if prefilled else ([], [], [], [])
+    if classes is not None and len(classes) > 0:
+        has_data = True
+        rooms = rooms or []
+        teachers = teachers or []
+        curriculum = curriculum or []
+    elif prefilled:
+        has_data = True
+        classes, rooms, teachers, curriculum = build_seed_data()
+    else:
+        has_data = False
+        classes, rooms, teachers, curriculum = [], [], [], []
 
     # 1. Классы
     ws_cls = wb.create_sheet("Классы")
@@ -147,7 +165,7 @@ def generate_template_workbook(prefilled: bool = False) -> bytes:
     ws_cls.append(cls_headers)
     _style_header_row(ws_cls, 1, len(cls_headers))
     ws_cls.freeze_panes = "A2"
-    if prefilled:
+    if has_data:
         for c in classes:
             ws_cls.append([c.name, c.student_count, c.shift, c.max_lessons_per_day])
     else:
@@ -164,7 +182,7 @@ def generate_template_workbook(prefilled: bool = False) -> bytes:
     dv_rtype = DataValidation(type="list", formula1=f'"{",".join(ROOM_TYPES)}"', allow_blank=False)
     ws_rooms.add_data_validation(dv_rtype)
     dv_rtype.add("C2:C200")
-    if prefilled:
+    if has_data:
         for r in rooms:
             ws_rooms.append([r.number, r.floor, r.room_type, ", ".join(r.secondary_types), r.capacity, r.description])
     else:
@@ -186,7 +204,7 @@ def generate_template_workbook(prefilled: bool = False) -> bytes:
     dv_day = DataValidation(type="list", formula1=f'"{day_names_csv}"', allow_blank=True)
     ws_t.add_data_validation(dv_day)
     dv_day.add("E2:E200")
-    if prefilled:
+    if has_data:
         day_short = {0: "Пн", 1: "Вт", 2: "Ср", 3: "Чт", 4: "Пт"}
         for t in teachers:
             ws_t.append([
@@ -219,7 +237,7 @@ def generate_template_workbook(prefilled: bool = False) -> bytes:
     ws_cur.add_data_validation(dv_bool)
     dv_bool.add("E2:E2000")
     dv_bool.add("G2:G2000")
-    if prefilled:
+    if has_data:
         day_short = {0: "Пн", 1: "Вт", 2: "Ср", 3: "Чт", 4: "Пт"}
         for item in curriculum:
             ws_cur.append([
@@ -244,9 +262,10 @@ def generate_template_workbook(prefilled: bool = False) -> bytes:
     ws_cfg = wb.create_sheet("Настройки")
     ws_cfg.append(["Параметр", "Значение"])
     _style_header_row(ws_cfg, 1, 2)
-    ws_cfg.append(["sanpin_enabled", "Нет"])
-    ws_cfg.append(["canteen_tables", 8])
-    ws_cfg.append(["solver_time_limit", 25])
+    cfg = settings or SolverSettings()
+    ws_cfg.append(["sanpin_enabled", "Да" if cfg.sanpin_enabled else "Нет"])
+    ws_cfg.append(["canteen_tables", cfg.canteen_tables])
+    ws_cfg.append(["solver_time_limit", cfg.solver_time_limit])
     _auto_fit_columns(ws_cfg)
 
     buf = io.BytesIO()
