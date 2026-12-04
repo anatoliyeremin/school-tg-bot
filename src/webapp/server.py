@@ -24,7 +24,7 @@ from src.domain.constants import (
     get_shift_for_grade,
     parse_grade_from_class_name,
 )
-from src.domain.models import CurriculumItem, FeedbackItem, Room, SchoolClass, ShortenedDayConfig, Teacher
+from src.domain.models import BotUser, CurriculumItem, FeedbackItem, Room, SchoolClass, ShortenedDayConfig, Teacher
 from src.services.canteen import build_canteen_schedule
 from src.services.excel_io import (
     export_schedule_workbook,
@@ -70,16 +70,33 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
         tg_user = parsed["user"]
         uid = int(tg_user["id"])
         db_user = await repo.get_user(uid)
-        is_admin = (uid in config.admin_ids) or bool(db_user and db_user.is_admin)
+        is_env_admin = uid in config.admin_ids
+        if db_user is None:
+            all_users = await repo.get_all_users()
+            auto_dev_admin = (not config.admin_ids) and len(all_users) < config.auto_dev_admins
+            is_admin = is_env_admin or auto_dev_admin
+            db_user = BotUser(
+                user_id=uid,
+                username=tg_user.get("username"),
+                full_name=" ".join(p for p in [tg_user.get("first_name"), tg_user.get("last_name")] if p).strip() or None,
+                role="admin" if is_admin else "student",
+                is_admin=is_admin,
+            )
+            await repo.upsert_user(db_user)
+        elif is_env_admin and not db_user.is_admin:
+            db_user.is_admin = True
+            db_user.role = "admin"
+            await repo.upsert_user(db_user)
+        is_admin = is_env_admin or bool(db_user.is_admin)
         return {
             "authenticated": True,
             "user_id": uid,
-            "username": tg_user.get("username") or (db_user.username if db_user else None),
-            "full_name": (db_user.full_name if db_user and db_user.full_name else tg_user.get("first_name", "")),
+            "username": tg_user.get("username") or db_user.username,
+            "full_name": db_user.full_name or tg_user.get("first_name", ""),
             "is_admin": is_admin,
-            "role": db_user.role if db_user else ("admin" if is_admin else "student"),
-            "class_name": db_user.class_name if db_user else None,
-            "teacher_name": db_user.teacher_name if db_user else None,
+            "role": db_user.role,
+            "class_name": db_user.class_name,
+            "teacher_name": db_user.teacher_name,
         }
 
     def _feedback_export_token() -> str:

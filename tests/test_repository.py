@@ -143,3 +143,27 @@ async def test_sqlite_migration_crud_and_retry_polling(tmp_path) -> None:
     assert "Добавить фильтр по этажам" in inbox_file.read_text(encoding="utf-8")
     md_out = format_feedback_markdown(await repo.list_feedback())
     assert "Добавить фильтр по этажам" in md_out
+
+
+@pytest.mark.asyncio
+async def test_auto_dev_admins_grants_first_two_users_only(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from src.bot.middlewares import ContextMiddleware
+
+    db_path = tmp_path / "admins.db"
+    repo = SchoolRepository(db_path)
+    await repo.init_db()
+    cfg = Config(bot_token="123:test", admin_ids=set(), db_path=db_path, auto_dev_admins=2)
+    mw = ContextMiddleware(repo, cfg)
+
+    async def _noop_handler(event, data):
+        return data["bot_user"]
+
+    u1 = await mw(_noop_handler, object(), {"event_from_user": SimpleNamespace(id=101, username="dev1", full_name="Dev 1")})
+    u2 = await mw(_noop_handler, object(), {"event_from_user": SimpleNamespace(id=102, username="dev2", full_name="Dev 2")})
+    u3 = await mw(_noop_handler, object(), {"event_from_user": SimpleNamespace(id=103, username="stu3", full_name="Stu 3")})
+
+    assert u1.is_admin is True and u1.role == "admin"
+    assert u2.is_admin is True and u2.role == "admin"
+    assert u3.is_admin is False and u3.role == "student"

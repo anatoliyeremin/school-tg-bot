@@ -16,6 +16,7 @@ from aiogram.types import (
 
 from src.bot.keyboards import build_main_menu, build_paginated_keyboard, build_role_keyboard
 from src.bot.widget_sender import send_widget_or_fallback
+from src.config import Config
 from src.db.repository import SchoolRepository, format_feedback_markdown
 from src.domain.models import BotUser, FeedbackItem
 from src.services.schedule_view import format_bells_text, format_canteen_text, split_telegram_text
@@ -304,3 +305,96 @@ async def cmd_ideas(message: Message, bot_user: BotUser, repo: SchoolRepository)
         BufferedInputFile(md_bytes, filename="feedback_inbox.md"),
         caption="📥 Полная выгрузка заметок (Markdown).",
     )
+
+
+def _find_user_by_arg(users: list[BotUser], arg: str) -> BotUser | None:
+    clean = arg.strip().lstrip("@").lower()
+    if not clean:
+        return None
+    if clean.isdigit():
+        uid = int(clean)
+        for u in users:
+            if u.user_id == uid:
+                return u
+        return None
+    for u in users:
+        if u.username and u.username.lower() == clean:
+            return u
+    return None
+
+
+@router.message(Command("admins"))
+async def cmd_admins(message: Message, bot_user: BotUser, repo: SchoolRepository, config: Config) -> None:
+    if not bot_user.is_admin:
+        await message.answer("⛔️ Список администраторов доступен только администратору.")
+        return
+    users = await repo.get_all_users()
+    admins = [u for u in users if u.is_admin or u.user_id in config.admin_ids]
+    lines = []
+    for a in admins:
+        un = f"@{html.escape(a.username)}" if a.username else "без @username"
+        nm = html.escape(a.full_name or "—")
+        lines.append(f"• <code>{a.user_id}</code> · {nm} ({un})")
+    auto_note = ""
+    if not config.admin_ids:
+        left = max(0, config.auto_dev_admins - len(users))
+        auto_note = f"\n<i>Авто-доступ разработчика (без ADMIN_IDS): первых {config.auto_dev_admins} чел., осталось мест: {left}.</i>"
+    await message.answer(
+        "🛡 <b>Администраторы и разработчики бота</b>\n\n"
+        "<blockquote>" + ("\n".join(lines) if lines else "Нет") + "</blockquote>"
+        + auto_note
+        + "\n\nУправление: <code>/add_admin @username</code> или <code>/add_admin ID</code>, <code>/del_admin @username</code>."
+    )
+
+
+@router.message(Command("add_admin"))
+async def cmd_add_admin(message: Message, bot_user: BotUser, repo: SchoolRepository) -> None:
+    if not bot_user.is_admin:
+        await message.answer("⛔️ Команда доступна только администратору.")
+        return
+    parts = (message.text or "").strip().split(maxsplit=1)
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    if not arg:
+        await message.answer("Укажите Telegram ID или @username: <code>/add_admin @username</code> или <code>/add_admin 123456789</code>")
+        return
+    users = await repo.get_all_users()
+    target = _find_user_by_arg(users, arg)
+    if target is None:
+        clean = arg.strip().lstrip("@")
+        if clean.isdigit():
+            target = BotUser(user_id=int(clean), role="admin", is_admin=True)
+        else:
+            await message.answer(
+                f"❌ Пользователь <code>{html.escape(arg)}</code> ещё не заходил в бот. Пусть сначала нажмёт /start, либо укажите его числовой Telegram ID."
+            )
+            return
+    target.is_admin = True
+    target.role = "admin"
+    await repo.upsert_user(target)
+    await message.answer(f"✅ Пользователю <code>{target.user_id}</code> выдан полный доступ администратора/разработчика.")
+
+
+@router.message(Command("del_admin"))
+async def cmd_del_admin(message: Message, bot_user: BotUser, repo: SchoolRepository) -> None:
+    if not bot_user.is_admin:
+        await message.answer("⛔️ Команда доступна только администратору.")
+        return
+    parts = (message.text or "").strip().split(maxsplit=1)
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    if not arg:
+        await message.answer("Укажите Telegram ID или @username: <code>/del_admin @username</code>")
+        return
+    users = await repo.get_all_users()
+    target = _find_user_by_arg(users, arg)
+    if target is None:
+        await message.answer("❌ Пользователь не найден.")
+        return
+    admins_count = sum(1 for u in users if u.is_admin)
+    if target.is_admin and admins_count <= 1:
+        await message.answer("⚠️ Нельзя снять права с последнего администратора.")
+        return
+    target.is_admin = False
+    if target.role == "admin":
+        target.role = "student"
+    await repo.upsert_user(target)
+    await message.answer(f"✅ Права администратора сняты с <code>{target.user_id}</code>.")

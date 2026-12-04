@@ -27,6 +27,7 @@ class Config:
     webapp_port: int = 8080
     webapp_url: str | None = None
     enable_inline_widgets: bool = False
+    auto_dev_admins: int = 2
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -48,4 +49,5 @@ class Config:
             webapp_port=int(os.getenv("WEBAPP_PORT", "8080")),
             webapp_url=raw_webapp_url,
             enable_inline_widgets=_parse_bool_env("ENABLE_INLINE_WIDGETS", False),
+            auto_dev_admins=max(1, int(os.getenv("AUTO_DEV_ADMINS", "2"))),
         )

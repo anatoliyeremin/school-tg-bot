@@ -350,3 +350,17 @@ async def test_webapp_endpoints_and_admin_auth(tmp_path) -> None:
     r_fb_chat = await _dispatch(app, "POST", "/api/admin/feedback/send-to-chat", headers=admin_hdr, json_body={})
     assert r_fb_chat.status == 200
     assert json.loads(r_fb_chat.text)["count"] == 2
+
+    # 2nd-user auto-dev admin via Mini App bootstrap when ADMIN_IDS is empty
+    db2_path = tmp_path / "autodev.db"
+    repo2 = SchoolRepository(db2_path)
+    await repo2.init_db()
+    await repo2.upsert_user(BotUser(user_id=501, username="first", full_name="First", role="admin", is_admin=True))
+    cfg2 = Config(bot_token=token, admin_ids=set(), db_path=db2_path, auto_dev_admins=2)
+    app2 = create_webapp(repo2, cfg2)
+    hdr_second = {"X-Telegram-Init-Data": build_test_init_data({"id": 502, "first_name": "SecondDev"}, token)}
+    hdr_third = {"X-Telegram-Init-Data": build_test_init_data({"id": 503, "first_name": "ThirdUser"}, token)}
+    b2 = json.loads((await _dispatch(app2, "GET", "/api/bootstrap", headers=hdr_second)).text)
+    b3 = json.loads((await _dispatch(app2, "GET", "/api/bootstrap", headers=hdr_third)).text)
+    assert b2["user"]["is_admin"] is True
+    assert b3["user"]["is_admin"] is False

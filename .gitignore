@@ -12,3 +12,4 @@ __pycache__/
 *.log
 *.pid
 data/feedback_inbox.*
+.ai/
