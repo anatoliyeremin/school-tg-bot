@@ -177,6 +177,7 @@ def generate_template_workbook(prefilled: bool = False) -> bytes:
     t_headers = [
         "ФИО", "Предметы", "Закрепленный_кабинет", "Макс_часов_в_день",
         "Желаемый_выходной", "Легкие_дни", "Недоступные_дни", "Предпочт_смена",
+        "Макс_часов_в_неделю", "Классное_руководство",
     ]
     ws_t.append(t_headers)
     _style_header_row(ws_t, 1, len(t_headers))
@@ -197,9 +198,11 @@ def generate_template_workbook(prefilled: bool = False) -> bytes:
                 ", ".join(day_short[d] for d in t.preferred_light_days),
                 ", ".join(day_short[d] for d in t.unavailable_days),
                 t.preferred_shift or "",
+                t.max_hours_per_week if t.max_hours_per_week is not None else "",
+                t.homeroom_class or "",
             ])
     else:
-        ws_t.append(["Иванова Е.А.", "Рус.яз., Литерат.", "203", 7, "Пт", "", "", 1])
+        ws_t.append(["Иванова Е.А.", "Рус.яз., Литерат.", "203", 7, "Пт", "", "", 1, 25, "5А"])
     _auto_fit_columns(ws_t)
 
     # 4. Учебный_план
@@ -207,6 +210,7 @@ def generate_template_workbook(prefilled: bool = False) -> bytes:
     cur_headers = [
         "Класс", "Предмет", "Часов_в_неделю", "Учитель_1", "Деление",
         "Учитель_2", "Пара", "Макс_в_день", "Фикс_день", "Фикс_слот",
+        "Обяз_кабинет_1", "Обяз_кабинет_2",
     ]
     ws_cur.append(cur_headers)
     _style_header_row(ws_cur, 1, len(cur_headers))
@@ -229,9 +233,11 @@ def generate_template_workbook(prefilled: bool = False) -> bytes:
                 item.max_per_day,
                 day_short[item.fixed_day] if item.fixed_day is not None else "",
                 item.fixed_slot if item.fixed_slot is not None else "",
+                item.required_room_1 or "",
+                item.required_room_2 or "",
             ])
     else:
-        ws_cur.append(["5А", "Рус.яз.", 5, "Иванова Е.А.", "Нет", "", "Нет", 2, "", ""])
+        ws_cur.append(["5А", "Рус.яз.", 5, "Иванова Е.А.", "Нет", "", "Нет", 2, "", "", "", ""])
     _auto_fit_columns(ws_cur)
 
     # 5. Настройки
@@ -298,12 +304,16 @@ def _parse_rows_into_result(
                 light_days = _parse_days_list(row[5]) if len(row) > 5 else []
                 unavail_days = _parse_days_list(row[6]) if len(row) > 6 else []
                 pref_shift = int(row[7]) if len(row) > 7 and str(row[7] or "").strip() else None
+                max_week = int(row[8]) if len(row) > 8 and str(row[8] or "").strip() else None
+                homeroom = str(row[9]).strip() if len(row) > 9 and str(row[9] or "").strip() else None
                 res.teachers.append(
                     Teacher(
                         name=name,
                         subjects=subjects,
                         home_room=home_room,
                         max_hours_per_day=max_hrs,
+                        max_hours_per_week=max_week,
+                        homeroom_class=homeroom,
                         preferred_day_off=pref_off,
                         preferred_light_days=light_days,
                         unavailable_days=unavail_days,
@@ -328,6 +338,8 @@ def _parse_rows_into_result(
                 max_day = int(row[7]) if len(row) > 7 and str(row[7] or "").strip() else 2
                 f_day = _parse_day_value(row[8]) if len(row) > 8 else None
                 f_slot = int(row[9]) if len(row) > 9 and str(row[9] or "").strip() else None
+                req_r1 = str(row[10]).strip() if len(row) > 10 and str(row[10] or "").strip() else None
+                req_r2 = str(row[11]).strip() if len(row) > 11 and str(row[11] or "").strip() else None
                 res.curriculum.append(
                     CurriculumItem(
                         class_name=cls_name,
@@ -341,6 +353,8 @@ def _parse_rows_into_result(
                         max_per_day=max_day,
                         fixed_day=f_day,
                         fixed_slot=f_slot,
+                        required_room_1=req_r1,
+                        required_room_2=req_r2,
                     )
                 )
             except Exception as exc:

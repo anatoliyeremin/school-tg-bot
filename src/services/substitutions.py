@@ -196,7 +196,13 @@ def build_replace_override(
     )
 
 
-def build_cancel_override(date_str: str, lesson: ScheduledLesson, reason: str = "Отмена (болезнь учителя)") -> DailyOverride:
+def build_cancel_override(
+    date_str: str,
+    lesson: ScheduledLesson,
+    reason: str = "Отмена (болезнь учителя)",
+    *,
+    cancelled_group: int | None = None,
+) -> DailyOverride:
     return DailyOverride(
         date_str=date_str,
         class_name=lesson.class_name,
@@ -204,7 +210,10 @@ def build_cancel_override(date_str: str, lesson: ScheduledLesson, reason: str = 
         global_slot=lesson.global_slot,
         action="cancel",
         subject=lesson.subject,
+        subject_2=lesson.subject_2,
+        is_split=lesson.is_split,
         original_slot=lesson.global_slot,
+        cancelled_group=cancelled_group,
         reason=reason,
     )
 
@@ -426,6 +435,17 @@ def auto_resolve_absences(
             )
             overrides.append(ov)
             log_lines.append(f"🔄 {les.class_name} ур.{les.global_slot} {les.subject}: замена на {new_t1} (каб. {new_r1})")
+        elif sim_match.is_split and sim_match.teacher_2 and (t1_absent != t2_absent):
+            # Keep the subgroup whose teacher is present!
+            c_grp = 1 if t1_absent else 2
+            ov = build_cancel_override(
+                date_str,
+                les,
+                reason=f"{c_grp} гр. отменена (остальная подгруппа учится)",
+                cancelled_group=c_grp,
+            )
+            overrides.append(ov)
+            log_lines.append(f"⚠️ {les.class_name} ур.{les.global_slot} {les.subject}: {c_grp} гр. отменена, 2-я учится")
         else:
             ov = build_cancel_override(date_str, les, reason="Отмена (нет свободной замены)")
             overrides.append(ov)
@@ -458,3 +478,321 @@ def auto_resolve_absences(
                 )
 
     return overrides, log_lines
+
+
+@dataclass
+class GroupedSubstituteCandidate:
+    teacher_name: str
+    can_take_all: bool
+    available_global_slots: list[int]
+    available_local_slots: list[int]
+    total_requested: int
+    rooms_by_slot: dict[int, str]
+    same_subject: bool
+    current_day_hours: int
+    max_hours_per_day: int
+    exceeds_daily_limit: bool
+    warnings: list[str]
+    score: int
+
+
+def rank_candidates_for_lessons(
+    target_lessons: list[ScheduledLesson],
+    day_lessons: list[ScheduledLesson],
+    teachers: list[Teacher],
+    rooms: list[Room],
+    absent_teachers: set[str],
+    *,
+    for_group: int | None = None,
+) -> tuple[list[GroupedSubstituteCandidate], list[GroupedSubstituteCandidate]]:
+    """
+    Evaluate every non-absent teacher across `target_lessons`.
+      - Only time conflicts (already teaching at that slot) and unavailability block a slot.
+      - Subject mismatch & exceeding `max_hours_per_day` produce warnings without blocking manual choice.
+      - Returns `(can_take_all_list, partial_list)`.
+    """
+    if not target_lessons:
+        return [], []
+
+    ordered = sorted(target_lessons, key=lambda l: (l.global_slot, l.class_name))
+    day_idx = ordered[0].day
+    busy_by_slot: dict[int, set[str]] = {
+        les.global_slot: _busy_teachers_at_slot(day_lessons, les.global_slot) for les in ordered
+    }
+    teacher_load: dict[str, int] = defaultdict(int)
+    for les in day_lessons:
+        teacher_load[les.teacher_1] += 1
+        if les.teacher_2:
+            teacher_load[les.teacher_2] += 1
+
+    all_cands: list[GroupedSubstituteCandidate] = []
+    partial_cands: list[GroupedSubstituteCandidate] = []
+
+    for t in teachers:
+        if t.name in absent_teachers or day_idx in t.unavailable_days:
+            continue
+
+        avail_global: list[int] = []
+        avail_local: list[int] = []
+        rooms_map: dict[int, str] = {}
+        subj_matches = 0
+
+        for les in ordered:
+            if t.name in busy_by_slot.get(les.global_slot, set()):
+                continue
+            subj = (les.subject_2 or les.subject) if (for_group == 2 and les.is_split) else les.subject
+            excl = (
+                {les.room_2}
+                if (les.is_split and for_group != 2 and les.room_2)
+                else ({les.room_1} if (les.is_split and for_group == 2) else set())
+            )
+            rm = pick_free_room_for_slot(
+                subj,
+                t.home_room or (les.room_2 if for_group == 2 else les.room_1),
+                day_lessons,
+                les.global_slot,
+                rooms,
+                exclude_rooms=excl,
+            )
+            if not rm:
+                # Allow manual fallback to lesson's original room if free
+                rm = les.room_2 if (for_group == 2 and les.room_2) else les.room_1
+            if not rm:
+                continue
+
+            shift = get_shift_for_grade(parse_grade_from_class_name(les.class_name))
+            local_slot = les.global_slot if shift == 1 else (les.global_slot - 7)
+            avail_global.append(les.global_slot)
+            avail_local.append(local_slot)
+            rooms_map[les.global_slot] = rm
+            if subj in t.subjects:
+                subj_matches += 1
+
+        if not avail_global:
+            continue
+
+        can_all = len(avail_global) == len(ordered)
+        cur_load = teacher_load.get(t.name, 0)
+        new_load = cur_load + len(avail_global)
+        exceeds = new_load > t.max_hours_per_day
+        same_subj = subj_matches == len(avail_global)
+
+        warnings: list[str] = []
+        if not same_subj:
+            warnings.append("непрофильный предмет" if subj_matches == 0 else "профиль частично")
+        if exceeds:
+            warnings.append(f"сверх лимита ({new_load}/{t.max_hours_per_day} ур.)")
+
+        score = len(avail_global) * 100 + (60 if same_subj else 0) - (20 if exceeds else 0)
+        cand = GroupedSubstituteCandidate(
+            teacher_name=t.name,
+            can_take_all=can_all,
+            available_global_slots=avail_global,
+            available_local_slots=avail_local,
+            total_requested=len(ordered),
+            rooms_by_slot=rooms_map,
+            same_subject=same_subj,
+            current_day_hours=cur_load,
+            max_hours_per_day=t.max_hours_per_day,
+            exceeds_daily_limit=exceeds,
+            warnings=warnings,
+            score=score,
+        )
+        if can_all:
+            all_cands.append(cand)
+        else:
+            partial_cands.append(cand)
+
+    all_cands.sort(key=lambda c: (-c.score, c.current_day_hours, c.teacher_name))
+    partial_cands.sort(key=lambda c: (-len(c.available_global_slots), -c.score, c.teacher_name))
+    return all_cands, partial_cands
+
+
+def leave_classes_without_replacement(
+    date_str: str,
+    class_names: set[str],
+    absent_teachers: set[str],
+    effective_lessons: list[ScheduledLesson],
+    rooms: list[Room],
+) -> tuple[list[DailyOverride], list[str]]:
+    """
+    Cancel affected lessons of `absent_teachers` for selected `class_names` without replacing them:
+      - If a lesson is split and only ONE subgroup's teacher is absent, keep the healthy subgroup!
+      - Compact each affected class day where possible without creating collisions.
+    """
+    sim_lessons = [l.model_copy(deep=True) for l in effective_lessons]
+    overrides: list[DailyOverride] = []
+    notes: list[str] = []
+
+    target_affected = [
+        l for l in find_affected_lessons(sim_lessons, absent_teachers)
+        if not class_names or l.class_name in class_names
+    ]
+    touched_classes: set[str] = set()
+
+    for les in target_affected:
+        touched_classes.add(les.class_name)
+        t1_abs = les.teacher_1 in absent_teachers
+        t2_abs = bool(les.is_split and les.teacher_2 and les.teacher_2 in absent_teachers)
+        if les.is_split and les.teacher_2 and (t1_abs != t2_abs):
+            c_grp = 1 if t1_abs else 2
+            overrides.append(
+                build_cancel_override(
+                    date_str,
+                    les,
+                    reason=f"Оставлен без замены ({c_grp} гр. отменена, 2-я учится)",
+                    cancelled_group=c_grp,
+                )
+            )
+            # Update sim_lessons so healthy subgroup keeps its room/teacher during compaction
+            for idx, sl in enumerate(sim_lessons):
+                if sl.class_name == les.class_name and sl.global_slot == les.global_slot:
+                    if c_grp == 1:
+                        sim_lessons[idx] = ScheduledLesson(
+                            day=sl.day,
+                            global_slot=sl.global_slot,
+                            class_name=sl.class_name,
+                            subject=sl.subject_2 or sl.subject,
+                            teacher_1=sl.teacher_2 or sl.teacher_1,
+                            room_1=sl.room_2 or sl.room_1,
+                            is_split=False,
+                        )
+                    else:
+                        sim_lessons[idx] = ScheduledLesson(
+                            day=sl.day,
+                            global_slot=sl.global_slot,
+                            class_name=sl.class_name,
+                            subject=sl.subject,
+                            teacher_1=sl.teacher_1,
+                            room_1=sl.room_1,
+                            is_split=False,
+                        )
+                    break
+            notes.append(f"⚠️ {les.class_name} ур.{les.global_slot}: отменена только {c_grp} гр., вторая подгруппа остаётся.")
+        else:
+            overrides.append(build_cancel_override(date_str, les, reason="Оставлен без замены"))
+            sim_lessons = [x for x in sim_lessons if not (x.class_name == les.class_name and x.global_slot == les.global_slot)]
+            notes.append(f"❌ {les.class_name} ур.{les.global_slot} {les.subject}: отменён без замены.")
+
+    for cls_name in sorted(touched_classes):
+        comp_ovs, comp_notes = compact_class_day(date_str, cls_name, sim_lessons, rooms)
+        overrides.extend(comp_ovs)
+        notes.extend(comp_notes)
+        for ov in comp_ovs:
+            if ov.action == "move_out":
+                sim_lessons = [x for x in sim_lessons if not (x.class_name == ov.class_name and x.global_slot == ov.global_slot)]
+            elif ov.action == "move_in":
+                sim_lessons.append(
+                    ScheduledLesson(
+                        day=ov.day,
+                        global_slot=ov.global_slot,
+                        class_name=ov.class_name,
+                        subject=ov.subject or "",
+                        subject_2=ov.subject_2,
+                        is_split=ov.is_split,
+                        teacher_1=ov.new_teacher_1 or "",
+                        room_1=ov.new_room_1 or "",
+                        teacher_2=ov.new_teacher_2,
+                        room_2=ov.new_room_2,
+                    )
+                )
+
+    return overrides, notes
+
+
+def validate_and_build_swap(
+    date_str: str,
+    class_name: str,
+    slot_a: int,
+    slot_b: int,
+    effective_lessons: list[ScheduledLesson],
+    rooms: list[Room],
+) -> tuple[bool, list[DailyOverride], list[str]]:
+    """
+    Swap two lessons (`slot_a` <-> `slot_b`) of `class_name` on `date_str`.
+    Checks teacher and room availability across the entire school before allowing the swap.
+    """
+    if slot_a == slot_b:
+        return False, [], ["Выберите два разных урока для обмена местами."]
+
+    les_a = next((l for l in effective_lessons if l.class_name == class_name and l.global_slot == slot_a), None)
+    les_b = next((l for l in effective_lessons if l.class_name == class_name and l.global_slot == slot_b), None)
+    if not les_a or not les_b:
+        return False, [], ["Один из выбранных уроков не найден в расписании класса на эту дату."]
+
+    others = [
+        l for l in effective_lessons
+        if not (l.class_name == class_name and l.global_slot in (slot_a, slot_b))
+    ]
+
+    conflicts: list[str] = []
+    shift = get_shift_for_grade(parse_grade_from_class_name(class_name))
+    loc_a = slot_a if shift == 1 else (slot_a - 7)
+    loc_b = slot_b if shift == 1 else (slot_b - 7)
+
+    busy_b = _busy_teachers_at_slot(others, slot_b)
+    if les_a.teacher_1 in busy_b:
+        conflicts.append(f"{les_a.teacher_1} занят на {loc_b}-м уроке")
+    if les_a.is_split and les_a.teacher_2 and les_a.teacher_2 in busy_b:
+        conflicts.append(f"{les_a.teacher_2} занят на {loc_b}-м уроке")
+
+    busy_a = _busy_teachers_at_slot(others, slot_a)
+    if les_b.teacher_1 in busy_a:
+        conflicts.append(f"{les_b.teacher_1} занят на {loc_a}-м уроке")
+    if les_b.is_split and les_b.teacher_2 and les_b.teacher_2 in busy_a:
+        conflicts.append(f"{les_b.teacher_2} занят на {loc_a}-м уроке")
+
+    ra_1 = pick_free_room_for_slot(les_a.subject, les_a.room_1, others, slot_b, rooms)
+    ra_2 = (
+        pick_free_room_for_slot(les_a.subject_2 or les_a.subject, les_a.room_2, others, slot_b, rooms, exclude_rooms={ra_1} if ra_1 else None)
+        if (les_a.is_split and les_a.teacher_2)
+        else None
+    )
+    if not ra_1 or (les_a.is_split and les_a.teacher_2 and not ra_2):
+        conflicts.append(f"нет свободного кабинета для «{les_a.subject}» на {loc_b}-м уроке")
+
+    rb_1 = pick_free_room_for_slot(les_b.subject, les_b.room_1, others, slot_a, rooms)
+    rb_2 = (
+        pick_free_room_for_slot(les_b.subject_2 or les_b.subject, les_b.room_2, others, slot_a, rooms, exclude_rooms={rb_1} if rb_1 else None)
+        if (les_b.is_split and les_b.teacher_2)
+        else None
+    )
+    if not rb_1 or (les_b.is_split and les_b.teacher_2 and not rb_2):
+        conflicts.append(f"нет свободного кабинета для «{les_b.subject}» на {loc_a}-м уроке")
+
+    if conflicts:
+        return False, [], conflicts
+
+    ov_at_b = DailyOverride(
+        date_str=date_str,
+        class_name=class_name,
+        day=les_a.day,
+        global_slot=slot_b,
+        action="move_in",
+        subject=les_a.subject,
+        subject_2=les_a.subject_2,
+        is_split=les_a.is_split,
+        new_teacher_1=les_a.teacher_1,
+        new_room_1=ra_1,
+        new_teacher_2=les_a.teacher_2,
+        new_room_2=ra_2,
+        original_slot=slot_a,
+        reason=f"Обмен с {loc_b} ур.",
+    )
+    ov_at_a = DailyOverride(
+        date_str=date_str,
+        class_name=class_name,
+        day=les_b.day,
+        global_slot=slot_a,
+        action="move_in",
+        subject=les_b.subject,
+        subject_2=les_b.subject_2,
+        is_split=les_b.is_split,
+        new_teacher_1=les_b.teacher_1,
+        new_room_1=rb_1,
+        new_teacher_2=les_b.teacher_2,
+        new_room_2=rb_2,
+        original_slot=slot_b,
+        reason=f"Обмен с {loc_a} ур.",
+    )
+    return True, [ov_at_a, ov_at_b], [f"{class_name}: {les_a.subject} ({loc_a} ур.) ↔ {les_b.subject} ({loc_b} ур.)"]

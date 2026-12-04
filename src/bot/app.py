@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramNetworkError
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import MenuButtonWebApp, WebAppInfo
-from aiohttp import web
+from aiohttp import ClientError, web
 
 from src.bot.handlers import admin_data, admin_ops, admin_solver, common, viewer, widgets
 from src.bot.middlewares import ContextMiddleware
@@ -44,6 +46,42 @@ def create_dispatcher(repo: SchoolRepository, config: Config, webapp_url: str | 
     return dp
 
 
+async def run_polling_with_retry(
+    dp: Dispatcher,
+    bot: Bot,
+    webapp_url: str | None = None,
+    retry_delays: tuple[float, ...] = (3.0, 5.0, 10.0, 20.0, 30.0),
+) -> None:
+    """Keep Telegram polling alive across transient Telegram/network disconnects."""
+    attempt = 0
+    menu_configured = False
+    while True:
+        try:
+            if webapp_url and not menu_configured:
+                try:
+                    await bot.set_chat_menu_button(
+                        menu_button=MenuButtonWebApp(text="📱 Расписание", web_app=WebAppInfo(url=webapp_url))
+                    )
+                    menu_configured = True
+                except (TelegramNetworkError, ClientError, OSError, TimeoutError) as exc:
+                    logging.warning("Не удалось обновить MenuButtonWebApp (повтор при переподключении): %s", exc)
+                except Exception as exc:
+                    logging.warning("Не удалось обновить MenuButtonWebApp: %s", exc)
+                    menu_configured = True
+
+            logging.info("Запуск school-tg-bot (polling)...")
+            attempt = 0
+            await dp.start_polling(bot)
+            return
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            raise
+        except (TelegramNetworkError, ClientError, OSError, TimeoutError) as exc:
+            delay = retry_delays[min(attempt, len(retry_delays) - 1)]
+            attempt += 1
+            logging.warning("Потеряна связь с Telegram API (%s). Повтор через %.0f сек...", exc, delay)
+            await asyncio.sleep(delay)
+
+
 async def run_bot(config: Config | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     cfg = config or Config.from_env()
@@ -74,17 +112,11 @@ async def run_bot(config: Config | None = None) -> None:
     try:
         if webapp_url:
             logging.info("Telegram Mini App URL активен: %s", webapp_url)
-            try:
-                await bot.set_chat_menu_button(
-                    menu_button=MenuButtonWebApp(text="📱 Расписание", web_app=WebAppInfo(url=webapp_url))
-                )
-            except Exception as exc:
-                logging.warning("Не удалось обновить MenuButtonWebApp: %s", exc)
         else:
             logging.warning("Mini App URL не задан и cloudflared недоступен — работают текстовые HTML-карточки.")
 
-        logging.info("Запуск school-tg-bot...")
-        await dp.start_polling(bot)
+        await run_polling_with_retry(dp, bot, webapp_url=webapp_url)
     finally:
         await stop_tunnel(tunnel_proc)
         await runner.cleanup()
+        await bot.session.close()

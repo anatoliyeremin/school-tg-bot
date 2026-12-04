@@ -32,10 +32,13 @@ def solve_schedule(
     teachers: list[Teacher],
     curriculum: list[CurriculumItem],
     settings: SolverSettings | None = None,
+    *,
+    preserve_days_from: list[ScheduledLesson] | None = None,
 ) -> SolveResult:
     """
     Two-stage OR-Tools CP-SAT solver:
       Stage 1: Exact weekly timetable + teacher assignment + zero student gaps +
+               balanced daily load + required rooms + optional day preservation +
                room-pool capacities + soft ergonomic/spacing/preference optimization.
       Stage 2: Per-(day, slot) exact room assignment maximizing home_room matches.
     """
@@ -157,6 +160,27 @@ def solve_schedule(
                     model.Add(st >= active[(cls.name, d, s)] - active[(cls.name, d, allowed[pos - 1])])
             model.Add(sum(starts) <= 1)
 
+            # Shift 1 prefers starting at slot 1 (first lesson) when schedule has full week load
+            if cls.shift == 1 and class_total_hours[cls.name] >= 5 and (cls.name, d, 1) in active:
+                day_worked = model.NewBoolVar(f"s1w_{cls.name}_{d}")
+                model.AddMaxEquality(day_worked, day_active)
+                late_start = model.NewBoolVar(f"s1late_{cls.name}_{d}")
+                model.Add(late_start >= day_worked - active[(cls.name, d, 1)])
+                penalties.append(350 * late_start)
+
+            # Balanced daily class load: keep day load within [floor(tot/5), ceil(tot/5)] (max diff <= 1)
+            if preserve_days_from is None and class_total_hours[cls.name] >= 5:
+                tot_cls = class_total_hours[cls.name]
+                min_target = tot_cls // 5
+                max_target = (tot_cls + 4) // 5
+                day_cnt_cls = model.NewIntVar(0, cls.max_lessons_per_day, f"dc_cls_{cls.name}_{d}")
+                model.Add(day_cnt_cls == sum(day_active))
+                over_target = model.NewIntVar(0, cls.max_lessons_per_day, f"over_cls_{cls.name}_{d}")
+                under_target = model.NewIntVar(0, cls.max_lessons_per_day, f"under_cls_{cls.name}_{d}")
+                model.Add(over_target >= day_cnt_cls - max_target)
+                model.Add(under_target >= min_target - day_cnt_cls)
+                penalties.append(1800 * (over_target + under_target))
+
             # Shift 2 prefers starting at >= 8 (penalize slot 7 = 0th lesson)
             if cls.shift == 2 and (cls.name, d, 7) in active:
                 penalties.append(400 * active[(cls.name, d, 7)])
@@ -255,7 +279,15 @@ def solve_schedule(
                 model.Add(gap_here >= prefix[idx_s] + suffix[idx_s] - t_busy[(t.name, d, s)] - 1)
                 penalties.append(150 * gap_here)
 
-    # Room pool capacities at every (day, global_slot)
+    # Room pool capacities & pinned required_room capacities at every (day, global_slot)
+    room_map_obj = {r.number: r for r in rooms}
+    pinned_items_by_room: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    for idx, item in enumerate(items):
+        if item.required_room_1:
+            pinned_items_by_room[item.required_room_1].append((idx, 1))
+        if item.is_split and item.required_room_2:
+            pinned_items_by_room[item.required_room_2].append((idx, 1))
+
     total_room_cap = sum(r.capacity for r in rooms)
     hard_types = ("gym", "chemistry", "physics", "informatics", "technology")
     cap_by_hard_type = {rt: sum(r.capacity for r in rooms if r.supports_type(rt)) for rt in hard_types}
@@ -293,6 +325,41 @@ def solve_schedule(
                 combined = [t for rt in group_rts for t in hard_terms.get(rt, [])]
                 if combined:
                     model.Add(sum(combined) <= union_cap)
+            for r_num, pairs_in_room in pinned_items_by_room.items():
+                rm_obj = room_map_obj.get(r_num)
+                if not rm_obj:
+                    continue
+                p_terms = [mult * x[(idx, d, s)] for idx, mult in pairs_in_room if (idx, d, s) in x]
+                if p_terms:
+                    model.Add(sum(p_terms) <= rm_obj.capacity)
+
+    # Preserve existing day distribution if recalculating with preserve_days_from
+    if preserve_days_from:
+        id_to_idx: dict[int, int] = {item.id: idx for idx, item in enumerate(items) if item.id is not None}
+        sig_to_indices: dict[tuple[str, str, str, str | None], list[int]] = defaultdict(list)
+        for idx, item in enumerate(items):
+            sig_to_indices[(item.class_name, item.subject, item.teacher_1, item.teacher_2)].append(idx)
+
+        preserved_counts: dict[int, list[int]] = {idx: [0, 0, 0, 0, 0] for idx in range(len(items))}
+        for les in preserve_days_from:
+            matched_idx: int | None = None
+            if les.curriculum_id is not None and les.curriculum_id in id_to_idx:
+                matched_idx = id_to_idx[les.curriculum_id]
+            else:
+                cand_list = sig_to_indices.get((les.class_name, les.subject, les.teacher_1, les.teacher_2), [])
+                for c_idx in cand_list:
+                    if sum(preserved_counts[c_idx]) < items[c_idx].hours_per_week:
+                        matched_idx = c_idx
+                        break
+            if matched_idx is not None and 0 <= les.day <= 4:
+                preserved_counts[matched_idx][les.day] += 1
+
+        for idx, item in enumerate(items):
+            day_cnts = preserved_counts[idx]
+            if sum(day_cnts) == item.hours_per_week:
+                allowed = get_allowed_slots_for_shift(class_map[item.class_name].shift)
+                for d in range(5):
+                    model.Add(sum(x[(idx, d, s)] for s in allowed) == day_cnts[d])
 
     # Weekly subject spacing + optional SanPiN
     for idx, item in enumerate(items):
@@ -430,26 +497,28 @@ def _assign_rooms_for_slot(
       - Split lessons get 2 distinct rooms (or 2 zones of gym if gym split)
       - Maximizes home_room matches and soft profile matches
     """
-    # Build group demands: (item_pos, group_idx 0|1, item, teacher_name, req_type)
-    demands: list[tuple[int, int, CurriculumItem, str, str]] = []
+    # Build group demands: (item_pos, group_idx 0|1, item, teacher_name, req_type, required_room)
+    demands: list[tuple[int, int, CurriculumItem, str, str, str | None]] = []
     for pos, (_, item) in enumerate(slot_items):
         req_type = get_required_room_type(item.subject)
-        demands.append((pos, 0, item, item.teacher_1, req_type))
+        demands.append((pos, 0, item, item.teacher_1, req_type, item.required_room_1))
         if item.is_split and item.teacher_2:
-            demands.append((pos, 1, item, item.teacher_2, req_type))
+            demands.append((pos, 1, item, item.teacher_2, req_type, item.required_room_2))
 
     sub_model = cp_model.CpModel()
     y: dict[tuple[int, int], cp_model.IntVar] = {}
     obj_terms: list[cp_model.LinearExpr] = []
 
-    for d_idx, (_, _, _, t_name, req_type) in enumerate(demands):
+    for d_idx, (_, _, _, t_name, req_type, req_room) in enumerate(demands):
         t_obj = teacher_map.get(t_name)
         home_room = t_obj.home_room if t_obj else None
         hard_spec = is_hard_specialized_room_type(req_type)
 
         eligible_rooms: list[int] = []
         for r_idx, room in enumerate(rooms):
-            if hard_spec and not room.supports_type(req_type):
+            if req_room and room.number != req_room:
+                continue
+            if not req_room and hard_spec and not room.supports_type(req_type):
                 continue
             eligible_rooms.append(r_idx)
             var = sub_model.NewBoolVar(f"y_{d_idx}_{r_idx}")
@@ -477,13 +546,13 @@ def _assign_rooms_for_slot(
 
     # Split groups of the same lesson must use distinct rooms (when possible, i.e., capacity=1 rooms or different rooms)
     demands_by_pos: dict[int, list[int]] = defaultdict(list)
-    for d_idx, (pos, _, _, _, _) in enumerate(demands):
+    for d_idx, (pos, _, _, _, _, _) in enumerate(demands):
         demands_by_pos[pos].append(d_idx)
     for pos, d_indices in demands_by_pos.items():
         if len(d_indices) == 2:
             d0, d1 = d_indices
-            for r_idx in range(len(rooms)):
-                if (d0, r_idx) in y and (d1, r_idx) in y:
+            for r_idx, room in enumerate(rooms):
+                if room.capacity < 2 and (d0, r_idx) in y and (d1, r_idx) in y:
                     sub_model.Add(y[(d0, r_idx)] + y[(d1, r_idx)] <= 1)
 
     if obj_terms:
@@ -497,7 +566,7 @@ def _assign_rooms_for_slot(
 
     chosen_room: dict[int, str] = {}
     home_hits = 0
-    for d_idx, (_, _, _, t_name, _) in enumerate(demands):
+    for d_idx, (_, _, _, t_name, _, _) in enumerate(demands):
         t_obj = teacher_map.get(t_name)
         home_room = t_obj.home_room if t_obj else None
         for r_idx, room in enumerate(rooms):

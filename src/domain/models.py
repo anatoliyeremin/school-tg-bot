@@ -59,6 +59,8 @@ class Teacher(BaseModel):
     subjects: list[str] = Field(default_factory=list)
     home_room: str | None = None
     max_hours_per_day: int = 7
+    max_hours_per_week: int | None = None
+    homeroom_class: str | None = None
     preferred_day_off: int | None = None
     preferred_light_days: list[int] = Field(default_factory=list)
     unavailable_days: list[int] = Field(default_factory=list)
@@ -69,6 +71,10 @@ class Teacher(BaseModel):
         self.name = self.name.strip()
         if self.home_room is not None:
             self.home_room = str(self.home_room).strip() or None
+        if self.homeroom_class is not None:
+            self.homeroom_class = str(self.homeroom_class).strip() or None
+        if self.max_hours_per_week is not None and self.max_hours_per_week < 1:
+            self.max_hours_per_week = None
         self.preferred_light_days = sorted({d for d in self.preferred_light_days if 0 <= d <= 4})
         self.unavailable_days = sorted({d for d in self.unavailable_days if 0 <= d <= 4})
         if self.preferred_day_off is not None and not (0 <= self.preferred_day_off <= 4):
@@ -91,6 +97,8 @@ class CurriculumItem(BaseModel):
     max_per_day: int = 2
     fixed_day: int | None = None
     fixed_slot: int | None = None  # global slot 1..13
+    required_room_1: str | None = None
+    required_room_2: str | None = None
 
     @model_validator(mode="after")
     def _normalize(self) -> "CurriculumItem":
@@ -103,6 +111,10 @@ class CurriculumItem(BaseModel):
             self.subject_2 = self.subject_2.strip() or None
         if self.is_split and not self.subject_2:
             self.subject_2 = self.subject
+        if self.required_room_1 is not None:
+            self.required_room_1 = str(self.required_room_1).strip() or None
+        if self.required_room_2 is not None:
+            self.required_room_2 = str(self.required_room_2).strip() or None
         if self.max_per_day < 1:
             self.max_per_day = 1
         return self
@@ -140,6 +152,7 @@ class DailyOverride(BaseModel):
     new_room_1: str | None = None
     new_room_2: str | None = None
     original_slot: int | None = None
+    cancelled_group: int | None = None  # 1 or 2 when only one subgroup is cancelled
     reason: str = ""
 
 

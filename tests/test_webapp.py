@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 from urllib.parse import quote
@@ -17,9 +18,13 @@ from openpyxl import load_workbook
 class _FakeBot:
     def __init__(self) -> None:
         self.sent_docs: list[tuple[int, BufferedInputFile, str | None]] = []
+        self.sent_msgs: list[tuple[int, str]] = []
 
     async def send_document(self, chat_id: int, document: BufferedInputFile, caption: str | None = None, **kwargs):
         self.sent_docs.append((chat_id, document, caption))
+
+    async def send_message(self, chat_id: int, text: str, **kwargs):
+        self.sent_msgs.append((chat_id, text))
 
 from src.config import Config
 from src.data.school_seed import build_seed_data
@@ -102,6 +107,11 @@ async def test_webapp_endpoints_and_admin_auth(tmp_path) -> None:
     assert "BackButton" in r_idx.text
     assert "exportExcel" in r_idx.text
     assert "/api/export/school-to-chat" in r_idx.text
+    assert "Учебный год" in r_idx.text
+    assert "preserveDays" in r_idx.text
+    assert "noReplacement" in r_idx.text
+    assert "doSwap" in r_idx.text
+    assert "broadcastSubs" in r_idx.text
 
     r_boot = await _dispatch(app, "GET", "/api/bootstrap", headers=admin_hdr)
     assert r_boot.status == 200
@@ -190,3 +200,66 @@ async def test_webapp_endpoints_and_admin_auth(tmp_path) -> None:
     r_subs = await _dispatch(app, "GET", "/api/substitutions?date=2026-12-07")
     assert r_subs.status == 200
     assert json.loads(r_subs.text)["shortened"]["max_lessons"] == 4
+
+    # Admin Day endpoints: day lessons, candidates, swap, broadcast, no-replacement
+    r_day = await _dispatch(app, "GET", "/api/admin/day?date=2026-12-07", headers=admin_hdr)
+    assert r_day.status == 200
+    day_payload = json.loads(r_day.text)
+    lessons_5a = [l for l in day_payload["lessons"] if l["class_name"] == "5А"]
+    assert len(lessons_5a) >= 2
+
+    r_cands = await _dispatch(
+        app,
+        "POST",
+        "/api/admin/day/candidates",
+        headers=admin_hdr,
+        json_body={
+            "date_str": "2026-12-07",
+            "slots": [{"class_name": "5А", "global_slot": lessons_5a[0]["global_slot"]}],
+        },
+    )
+    assert r_cands.status == 200
+    assert "all_lessons" in json.loads(r_cands.text)
+
+    r_bcast = await _dispatch(app, "POST", "/api/admin/day/broadcast", headers=admin_hdr, json_body={"date_str": "2026-12-07"})
+    assert r_bcast.status == 200
+    assert json.loads(r_bcast.text)["sent"] >= 1
+
+    # Admin Year endpoints: GET, class upsert, Excel preview + save, generate with preserve_days
+    r_yr = await _dispatch(app, "GET", "/api/admin/year", headers=admin_hdr)
+    assert r_yr.status == 200
+    assert json.loads(r_yr.text)["stats"]["classes"] == 2
+
+    from src.services.excel_io import generate_template_workbook
+
+    tpl_b64 = base64.b64encode(generate_template_workbook(prefilled=False)).decode("ascii")
+    r_prev = await _dispatch(
+        app,
+        "POST",
+        "/api/admin/year/excel/preview",
+        headers=admin_hdr,
+        json_body={"filename": "tpl.xlsx", "data_base64": tpl_b64},
+    )
+    assert r_prev.status == 200
+    prev_json = json.loads(r_prev.text)
+    assert prev_json["valid"] is True
+
+    r_save = await _dispatch(
+        app,
+        "POST",
+        "/api/admin/year/excel/save",
+        headers=admin_hdr,
+        json_body={"preview_id": prev_json["preview_id"]},
+    )
+    assert r_save.status == 200
+    assert json.loads(r_save.text)["ok"] is True
+
+    r_gen = await _dispatch(
+        app,
+        "POST",
+        "/api/admin/year/generate",
+        headers=admin_hdr,
+        json_body={"preserve_days": False},
+    )
+    assert r_gen.status == 200
+    assert json.loads(r_gen.text)["ok"] is True

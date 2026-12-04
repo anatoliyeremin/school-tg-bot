@@ -73,8 +73,8 @@
   - `auth.py` — проверка `Telegram.WebApp.initData` (HMAC-SHA256);
   - `server.py` — `aiohttp` REST API и статика;
   - `tunnel.py` — автоподнятие HTTPS-туннеля (`cloudflared` -> fallback `free.pinggy.io` -> `localhost.run`) при пустом `WEBAPP_URL`;
-  - `static/index.html` — минималистичный интерфейс в стиле Telegram / iOS HIG (выпадающие списки классов/кабинетов, поиск учителей по имени, таймлайн уроков, звонки, замены, панель админа).
-- `src/bot/` — `aiogram 3` роутеры (`common.py`, `viewer.py`, `admin_data.py`, `admin_solver.py`, `admin_ops.py`, `widgets.py`), клавиатуры (`keyboards.py`) и middlewares (`middlewares.py`).
+  - `static/index.html` — минималистичный интерфейс в стиле Telegram / iOS HIG (расписание классов/учителей/кабинетов/всей школы, звонки и столовая, админ-вкладки «День» и «Уч. год»).
+- `src/bot/` — `aiogram 3` роутеры (`common.py`, `viewer.py`, `admin_data.py`, `admin_solver.py`, `admin_ops.py` с `/day`, `widgets.py`), `app.py` (автопереподключение к Telegram API), клавиатуры (`keyboards.py`) и middlewares (`middlewares.py`).
 - `scripts/` — `setup_wizard.py`, `doctor.py`, `export_templates.py`, `install_cloudflared.py`.
 - `data/` — готовые шаблоны `shablon_empty.xlsx` и `shablon_school_45_classes.xlsx` (рабочая SQLite БД создаётся локально и игнорируется Git).
 

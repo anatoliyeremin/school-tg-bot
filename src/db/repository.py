@@ -57,6 +57,8 @@ class SchoolRepository:
                     subjects TEXT NOT NULL DEFAULT '[]',
                     home_room TEXT,
                     max_hours_per_day INTEGER NOT NULL DEFAULT 7,
+                    max_hours_per_week INTEGER,
+                    homeroom_class TEXT,
                     preferred_day_off INTEGER,
                     preferred_light_days TEXT NOT NULL DEFAULT '[]',
                     unavailable_days TEXT NOT NULL DEFAULT '[]',
@@ -75,7 +77,9 @@ class SchoolRepository:
                     is_paired INTEGER NOT NULL DEFAULT 0,
                     max_per_day INTEGER NOT NULL DEFAULT 2,
                     fixed_day INTEGER,
-                    fixed_slot INTEGER
+                    fixed_slot INTEGER,
+                    required_room_1 TEXT,
+                    required_room_2 TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS master_schedule (
@@ -110,6 +114,7 @@ class SchoolRepository:
                     new_room_1 TEXT,
                     new_room_2 TEXT,
                     original_slot INTEGER,
+                    cancelled_group INTEGER,
                     reason TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_overrides_date ON daily_overrides(date_str);
@@ -154,6 +159,18 @@ class SchoolRepository:
                 );
                 """
             )
+            migrations = [
+                ("teachers", "max_hours_per_week", "INTEGER"),
+                ("teachers", "homeroom_class", "TEXT"),
+                ("curriculum", "required_room_1", "TEXT"),
+                ("curriculum", "required_room_2", "TEXT"),
+                ("daily_overrides", "cancelled_group", "INTEGER"),
+            ]
+            for tbl, col, col_type in migrations:
+                async with db.execute(f"PRAGMA table_info({tbl})") as cur:
+                    existing_cols = {row[1] for row in await cur.fetchall()}
+                if col not in existing_cols:
+                    await db.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_type}")
             await db.commit()
 
     # ------------------------------------------------------------------
@@ -194,14 +211,17 @@ class SchoolRepository:
             )
             await db.executemany(
                 """INSERT INTO teachers
-                   (name, subjects, home_room, max_hours_per_day, preferred_day_off, preferred_light_days, unavailable_days, preferred_shift)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (name, subjects, home_room, max_hours_per_day, max_hours_per_week, homeroom_class,
+                    preferred_day_off, preferred_light_days, unavailable_days, preferred_shift)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [
                     (
                         t.name,
                         json.dumps(t.subjects, ensure_ascii=False),
                         t.home_room,
                         t.max_hours_per_day,
+                        t.max_hours_per_week,
+                        t.homeroom_class,
                         t.preferred_day_off,
                         json.dumps(t.preferred_light_days),
                         json.dumps(t.unavailable_days),
@@ -212,8 +232,9 @@ class SchoolRepository:
             )
             await db.executemany(
                 """INSERT INTO curriculum
-                   (class_name, subject, hours_per_week, teacher_1, is_split, teacher_2, subject_2, is_paired, max_per_day, fixed_day, fixed_slot)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (class_name, subject, hours_per_week, teacher_1, is_split, teacher_2, subject_2,
+                    is_paired, max_per_day, fixed_day, fixed_slot, required_room_1, required_room_2)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [
                     (
                         item.class_name,
@@ -227,6 +248,8 @@ class SchoolRepository:
                         item.max_per_day,
                         item.fixed_day,
                         item.fixed_slot,
+                        item.required_room_1,
+                        item.required_room_2,
                     )
                     for item in curriculum
                 ],
@@ -280,6 +303,8 @@ class SchoolRepository:
                 subjects=json.loads(r["subjects"]),
                 home_room=r["home_room"],
                 max_hours_per_day=r["max_hours_per_day"],
+                max_hours_per_week=r["max_hours_per_week"],
+                homeroom_class=r["homeroom_class"],
                 preferred_day_off=r["preferred_day_off"],
                 preferred_light_days=json.loads(r["preferred_light_days"]),
                 unavailable_days=json.loads(r["unavailable_days"]),
@@ -300,6 +325,8 @@ class SchoolRepository:
             subjects=json.loads(r["subjects"]),
             home_room=r["home_room"],
             max_hours_per_day=r["max_hours_per_day"],
+            max_hours_per_week=r["max_hours_per_week"],
+            homeroom_class=r["homeroom_class"],
             preferred_day_off=r["preferred_day_off"],
             preferred_light_days=json.loads(r["preferred_light_days"]),
             unavailable_days=json.loads(r["unavailable_days"]),
@@ -344,9 +371,138 @@ class SchoolRepository:
                 max_per_day=r["max_per_day"],
                 fixed_day=r["fixed_day"],
                 fixed_slot=r["fixed_slot"],
+                required_room_1=r["required_room_1"],
+                required_room_2=r["required_room_2"],
             )
             for r in rows
         ]
+
+    # ------------------------------------------------------------------
+    # Single-entity CRUD for «Учебный год» admin editor
+    # ------------------------------------------------------------------
+    async def upsert_class(self, cls: SchoolClass) -> None:
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                """INSERT OR REPLACE INTO classes (name, grade, shift, max_lessons_per_day, student_count)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (cls.name, cls.grade, cls.shift, cls.max_lessons_per_day, cls.student_count),
+            )
+            await db.commit()
+
+    async def delete_class(self, name: str) -> None:
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("DELETE FROM classes WHERE name = ?", (name,))
+            await db.execute("DELETE FROM curriculum WHERE class_name = ?", (name,))
+            await db.commit()
+
+    async def upsert_room(self, room: Room) -> None:
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                """INSERT OR REPLACE INTO rooms (number, floor, room_type, secondary_types, capacity, description)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    room.number,
+                    room.floor,
+                    room.room_type,
+                    json.dumps(room.secondary_types, ensure_ascii=False),
+                    room.capacity,
+                    room.description,
+                ),
+            )
+            await db.commit()
+
+    async def delete_room(self, number: str) -> None:
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("DELETE FROM rooms WHERE number = ?", (number,))
+            await db.commit()
+
+    async def upsert_teacher(self, teacher: Teacher, old_name: str | None = None) -> None:
+        async with aiosqlite.connect(self.db_path) as db:
+            if old_name and old_name != teacher.name:
+                await db.execute("DELETE FROM teachers WHERE name = ?", (old_name,))
+                await db.execute("UPDATE curriculum SET teacher_1 = ? WHERE teacher_1 = ?", (teacher.name, old_name))
+                await db.execute("UPDATE curriculum SET teacher_2 = ? WHERE teacher_2 = ?", (teacher.name, old_name))
+            await db.execute(
+                """INSERT OR REPLACE INTO teachers
+                   (name, subjects, home_room, max_hours_per_day, max_hours_per_week, homeroom_class,
+                    preferred_day_off, preferred_light_days, unavailable_days, preferred_shift)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    teacher.name,
+                    json.dumps(teacher.subjects, ensure_ascii=False),
+                    teacher.home_room,
+                    teacher.max_hours_per_day,
+                    teacher.max_hours_per_week,
+                    teacher.homeroom_class,
+                    teacher.preferred_day_off,
+                    json.dumps(teacher.preferred_light_days),
+                    json.dumps(teacher.unavailable_days),
+                    teacher.preferred_shift,
+                ),
+            )
+            await db.commit()
+
+    async def delete_teacher(self, name: str) -> None:
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("DELETE FROM teachers WHERE name = ?", (name,))
+            await db.commit()
+
+    async def upsert_curriculum_item(self, item: CurriculumItem) -> int:
+        async with aiosqlite.connect(self.db_path) as db:
+            if item.id is not None:
+                await db.execute(
+                    """UPDATE curriculum SET
+                       class_name=?, subject=?, hours_per_week=?, teacher_1=?, is_split=?,
+                       teacher_2=?, subject_2=?, is_paired=?, max_per_day=?, fixed_day=?,
+                       fixed_slot=?, required_room_1=?, required_room_2=?
+                       WHERE id=?""",
+                    (
+                        item.class_name,
+                        item.subject,
+                        item.hours_per_week,
+                        item.teacher_1,
+                        1 if item.is_split else 0,
+                        item.teacher_2,
+                        item.subject_2,
+                        1 if item.is_paired else 0,
+                        item.max_per_day,
+                        item.fixed_day,
+                        item.fixed_slot,
+                        item.required_room_1,
+                        item.required_room_2,
+                        item.id,
+                    ),
+                )
+                await db.commit()
+                return item.id
+            cur = await db.execute(
+                """INSERT INTO curriculum
+                   (class_name, subject, hours_per_week, teacher_1, is_split, teacher_2, subject_2,
+                    is_paired, max_per_day, fixed_day, fixed_slot, required_room_1, required_room_2)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    item.class_name,
+                    item.subject,
+                    item.hours_per_week,
+                    item.teacher_1,
+                    1 if item.is_split else 0,
+                    item.teacher_2,
+                    item.subject_2,
+                    1 if item.is_paired else 0,
+                    item.max_per_day,
+                    item.fixed_day,
+                    item.fixed_slot,
+                    item.required_room_1,
+                    item.required_room_2,
+                ),
+            )
+            await db.commit()
+            return cur.lastrowid or 0
+
+    async def delete_curriculum_item(self, item_id: int) -> None:
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("DELETE FROM curriculum WHERE id = ?", (item_id,))
+            await db.commit()
 
     # ------------------------------------------------------------------
     # Master Schedule & Canteen
@@ -489,8 +645,8 @@ class SchoolRepository:
             cur = await db.execute(
                 """INSERT INTO daily_overrides
                    (date_str, class_name, day, global_slot, action, subject, subject_2, is_split,
-                    new_teacher_1, new_teacher_2, new_room_1, new_room_2, original_slot, reason)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    new_teacher_1, new_teacher_2, new_room_1, new_room_2, original_slot, cancelled_group, reason)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     ov.date_str,
                     ov.class_name,
@@ -505,6 +661,7 @@ class SchoolRepository:
                     ov.new_room_1,
                     ov.new_room_2,
                     ov.original_slot,
+                    ov.cancelled_group,
                     ov.reason,
                 ),
             )
@@ -521,8 +678,8 @@ class SchoolRepository:
                 await db.execute(
                     """INSERT INTO daily_overrides
                        (date_str, class_name, day, global_slot, action, subject, subject_2, is_split,
-                        new_teacher_1, new_teacher_2, new_room_1, new_room_2, original_slot, reason)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        new_teacher_1, new_teacher_2, new_room_1, new_room_2, original_slot, cancelled_group, reason)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         ov.date_str,
                         ov.class_name,
@@ -537,6 +694,7 @@ class SchoolRepository:
                         ov.new_room_1,
                         ov.new_room_2,
                         ov.original_slot,
+                        ov.cancelled_group,
                         ov.reason,
                     ),
                 )
@@ -569,6 +727,7 @@ class SchoolRepository:
                 new_room_1=r["new_room_1"],
                 new_room_2=r["new_room_2"],
                 original_slot=r["original_slot"],
+                cancelled_group=r["cancelled_group"],
                 reason=r["reason"],
             )
             for r in rows

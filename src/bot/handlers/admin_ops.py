@@ -3,8 +3,9 @@ from __future__ import annotations
 import html
 
 from aiogram import F, Router
+from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from src.bot.states import ShortenedDayStates
@@ -44,7 +45,12 @@ def _date_picker_kb(prefix: str) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-async def _build_ops_panel(repo: SchoolRepository, date_str: str) -> tuple[str, InlineKeyboardMarkup]:
+async def _build_ops_panel(
+    repo: SchoolRepository,
+    date_str: str,
+    *,
+    webapp_url: str | None = None,
+) -> tuple[str, InlineKeyboardMarkup]:
     absent = await repo.get_absent_teachers(date_str)
     absent_set = set(absent)
     lessons, _, shortened = await get_effective_day_schedule(repo, date_str)
@@ -63,6 +69,9 @@ async def _build_ops_panel(repo: SchoolRepository, date_str: str) -> tuple[str, 
     lines.append("<blockquote>" + "\n".join(card) + "</blockquote>")
 
     kb = InlineKeyboardBuilder()
+    if webapp_url:
+        day_url = f"{webapp_url.rstrip('/')}/?tab=subs&date={date_str}"
+        kb.button(text="📱 Открыть день в Mini App", web_app=WebAppInfo(url=day_url))
     kb.button(text="🤒 Выбрать заболевших учителей", callback_data=f"ops_tmenu:{date_str}:0")
     if affected:
         kb.button(text="⚡ Авто-подбор замен и сдвиг окон", callback_data=f"ops_auto:{date_str}")
@@ -86,6 +95,30 @@ async def _build_ops_panel(repo: SchoolRepository, date_str: str) -> tuple[str, 
     return "\n\n".join(lines), kb.as_markup()
 
 
+@router.message(Command("day"))
+async def cmd_day(
+    message: Message,
+    bot_user: BotUser,
+    repo: SchoolRepository,
+    webapp_url: str | None = None,
+) -> None:
+    if not bot_user.is_admin:
+        await message.answer("⛔ Команда /day доступна администратору / завучу.")
+        return
+    if not await repo.get_master_schedule():
+        await message.answer("❌ Основное расписание пустое. Сначала сгенерируйте сетку.")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    raw_date = parts[1].strip() if len(parts) > 1 else get_next_school_dates(1)[0]
+    try:
+        date_to_weekday(raw_date)
+    except ValueError as exc:
+        await message.answer(f"❌ {html.escape(str(exc))}\nИспользуйте формат <code>/day YYYY-MM-DD</code>.")
+        return
+    txt, kb = await _build_ops_panel(repo, raw_date, webapp_url=webapp_url)
+    await message.answer(txt, reply_markup=kb)
+
+
 @router.message(F.text == "🩺 Оперативные замены")
 async def msg_ops_start(message: Message, bot_user: BotUser, repo: SchoolRepository) -> None:
     if not bot_user.is_admin:
@@ -98,12 +131,17 @@ async def msg_ops_start(message: Message, bot_user: BotUser, repo: SchoolReposit
 
 
 @router.callback_query(F.data.startswith("ops_d:"))
-async def cb_ops_date(call: CallbackQuery, bot_user: BotUser, repo: SchoolRepository) -> None:
+async def cb_ops_date(
+    call: CallbackQuery,
+    bot_user: BotUser,
+    repo: SchoolRepository,
+    webapp_url: str | None = None,
+) -> None:
     if not bot_user.is_admin:
         await call.answer("Нет прав", show_alert=True)
         return
     date_str = call.data.split(":", 1)[1]
-    txt, kb = await _build_ops_panel(repo, date_str)
+    txt, kb = await _build_ops_panel(repo, date_str, webapp_url=webapp_url)
     await call.message.edit_text(txt, reply_markup=kb)
     await call.answer()
 
@@ -352,14 +390,12 @@ async def cb_ops_export_xlsx(call: CallbackQuery, repo: SchoolRepository) -> Non
     await call.answer()
 
 
-@router.callback_query(F.data.startswith("ops_pub:"))
-async def cb_ops_publish(call: CallbackQuery, repo: SchoolRepository) -> None:
-    date_str = call.data.split(":", 1)[1]
+async def broadcast_day_substitutions(bot, repo: SchoolRepository, date_str: str) -> int:
+    """Send daily substitution sheet to affected classes & teachers who enabled notifications."""
     overrides = await repo.get_daily_overrides(date_str)
     absent = await repo.get_absent_teachers(date_str)
     if not overrides:
-        await call.answer("Нет изменений для рассылки", show_alert=True)
-        return
+        return 0
 
     affected_classes = {ov.class_name for ov in overrides}
     affected_teachers = set(absent)
@@ -381,11 +417,21 @@ async def cb_ops_publish(call: CallbackQuery, repo: SchoolRepository) -> None:
             continue
         try:
             for chunk in split_telegram_text(f"📢 <b>Обновление расписания на <code>{html.escape(date_str)}</code>!</b>\n\n{sheet_text}"):
-                await call.bot.send_message(u.user_id, chunk)
+                await bot.send_message(u.user_id, chunk)
             sent_count += 1
         except Exception:
             pass
+    return sent_count
 
+
+@router.callback_query(F.data.startswith("ops_pub:"))
+async def cb_ops_publish(call: CallbackQuery, repo: SchoolRepository) -> None:
+    date_str = call.data.split(":", 1)[1]
+    overrides = await repo.get_daily_overrides(date_str)
+    if not overrides:
+        await call.answer("Нет изменений для рассылки", show_alert=True)
+        return
+    sent_count = await broadcast_day_substitutions(call.bot, repo, date_str)
     await call.answer(f"Разослано: {sent_count} польз.", show_alert=True)
 
 

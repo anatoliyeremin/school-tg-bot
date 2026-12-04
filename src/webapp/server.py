@@ -1,20 +1,47 @@
 from __future__ import annotations
 
+import asyncio
+import base64
+import uuid
 from pathlib import Path
 from typing import Any
 
 from aiogram.types import BufferedInputFile
 from aiohttp import web
 
+from src.bot.handlers.admin_ops import broadcast_day_substitutions
 from src.config import Config
 from src.db.repository import SchoolRepository
 from src.domain.bells import get_day_bells, global_to_shift_lesson
-from src.domain.constants import DAY_NAMES_RU, DAY_SHORT_RU, get_shift_for_grade, parse_grade_from_class_name
-from src.domain.models import ShortenedDayConfig
+from src.domain.constants import (
+    DAY_NAMES_RU,
+    DAY_SHORT_RU,
+    ROOM_TYPES,
+    ROOM_TYPE_LABELS_RU,
+    get_shift_for_grade,
+    parse_grade_from_class_name,
+)
+from src.domain.models import CurriculumItem, Room, SchoolClass, ShortenedDayConfig, Teacher
 from src.services.canteen import build_canteen_schedule
-from src.services.excel_io import export_schedule_workbook
+from src.services.excel_io import (
+    export_schedule_workbook,
+    generate_template_workbook,
+    parse_excel_upload,
+)
 from src.services.schedule_view import date_to_weekday, get_effective_day_schedule, get_next_school_dates
-from src.services.substitutions import auto_resolve_absences, find_affected_lessons
+from src.services.substitutions import (
+    auto_resolve_absences,
+    build_cancel_override,
+    build_replace_override,
+    compact_class_day,
+    find_affected_lessons,
+    leave_classes_without_replacement,
+    pick_free_room_for_slot,
+    rank_candidates_for_lessons,
+    validate_and_build_swap,
+)
+from src.solver.scheduler import solve_schedule
+from src.solver.validator import validate_school_data
 from src.webapp.auth import validate_init_data
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -24,11 +51,12 @@ BOT_KEY = web.AppKey("bot", object)
 
 
 def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> web.Application:
-    app = web.Application()
+    app = web.Application(client_max_size=8 * 1024 * 1024)
     app[REPO_KEY] = repo
     app[CONFIG_KEY] = config
     if bot is not None:
         app[BOT_KEY] = bot
+    excel_previews: dict[str, tuple[Any, Any]] = {}
 
     async def _resolve_request_user(request: web.Request) -> dict:
         init_data = request.headers.get("X-Telegram-Init-Data", "") or request.query.get("initData", "")
@@ -444,6 +472,7 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
                     "new_teacher_2": ov.new_teacher_2,
                     "new_room_2": ov.new_room_2,
                     "is_split": ov.is_split,
+                    "cancelled_group": ov.cancelled_group,
                     "reason": ov.reason,
                 }
             )
@@ -533,6 +562,507 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
         await repo.clear_daily_overrides(date_str)
         return web.json_response({"ok": True})
 
+    # ------------------------------------------------------------------
+    # Admin: «Учебный год» (Dictionaries, Excel preview/save, Solve)
+    # ------------------------------------------------------------------
+    async def handle_export_template(request: web.Request) -> web.Response:
+        mode = request.query.get("mode", "prefilled").strip().lower()
+        xlsx_bytes = generate_template_workbook(prefilled=(mode != "empty"))
+        fname = "shablon_empty.xlsx" if mode == "empty" else "shablon_school.xlsx"
+        return web.Response(
+            body=xlsx_bytes,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"', "Cache-Control": "no-store"},
+        )
+
+    async def handle_admin_year_get(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        classes = await repo.get_classes()
+        rooms = await repo.get_rooms()
+        teachers = await repo.get_teachers()
+        curriculum = await repo.get_curriculum()
+        master = await repo.get_master_schedule()
+        settings = await repo.get_settings()
+        return web.json_response(
+            {
+                "classes": [c.model_dump() for c in classes],
+                "rooms": [r.model_dump() for r in rooms],
+                "teachers": [t.model_dump() for t in teachers],
+                "curriculum": [i.model_dump() for i in curriculum],
+                "room_types": [{"key": rt, "label": ROOM_TYPE_LABELS_RU.get(rt, rt)} for rt in ROOM_TYPES],
+                "settings": settings.model_dump(),
+                "stats": {
+                    "classes": len(classes),
+                    "rooms": len(rooms),
+                    "teachers": len(teachers),
+                    "curriculum": len(curriculum),
+                    "master_lessons": len(master),
+                },
+            }
+        )
+
+    async def handle_admin_year_class(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json()
+        action = payload.get("action", "upsert")
+        name = str(payload.get("name", "")).strip()
+        if not name:
+            return web.json_response({"error": "Укажите название класса"}, status=400)
+        if action == "delete":
+            await repo.delete_class(name)
+            return web.json_response({"ok": True})
+        try:
+            cls = SchoolClass(name=name, student_count=int(payload.get("student_count") or 25))
+            await repo.upsert_class(cls)
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"ok": True, "class": cls.model_dump()})
+
+    async def handle_admin_year_room(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json()
+        action = payload.get("action", "upsert")
+        number = str(payload.get("number", "")).strip()
+        if not number:
+            return web.json_response({"error": "Укажите номер кабинета"}, status=400)
+        if action == "delete":
+            await repo.delete_room(number)
+            return web.json_response({"ok": True})
+        try:
+            sec = payload.get("secondary_types") or []
+            if isinstance(sec, str):
+                sec = [s.strip() for s in sec.replace(";", ",").split(",") if s.strip()]
+            room = Room(
+                number=number,
+                floor=int(payload.get("floor") or 1),
+                room_type=str(payload.get("room_type") or "general"),
+                secondary_types=sec,
+                capacity=int(payload.get("capacity") or 1),
+                description=str(payload.get("description") or "").strip(),
+            )
+            await repo.upsert_room(room)
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"ok": True, "room": room.model_dump()})
+
+    async def handle_admin_year_teacher(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json()
+        action = payload.get("action", "upsert")
+        name = str(payload.get("name", "")).strip()
+        if not name:
+            return web.json_response({"error": "Укажите ФИО учителя"}, status=400)
+        if action == "delete":
+            await repo.delete_teacher(name)
+            return web.json_response({"ok": True})
+        try:
+            subjs = payload.get("subjects") or []
+            if isinstance(subjs, str):
+                subjs = [s.strip() for s in subjs.replace(";", ",").split(",") if s.strip()]
+            pref_off = payload.get("preferred_day_off")
+            pref_off_val = int(pref_off) if str(pref_off or "").strip() != "" else None
+            pref_shift = payload.get("preferred_shift")
+            pref_shift_val = int(pref_shift) if str(pref_shift or "").strip() != "" else None
+            max_wk = payload.get("max_hours_per_week")
+            max_wk_val = int(max_wk) if str(max_wk or "").strip() != "" else None
+            t = Teacher(
+                name=name,
+                subjects=subjs,
+                home_room=str(payload.get("home_room") or "").strip() or None,
+                max_hours_per_day=int(payload.get("max_hours_per_day") or 7),
+                max_hours_per_week=max_wk_val,
+                homeroom_class=str(payload.get("homeroom_class") or "").strip() or None,
+                preferred_day_off=pref_off_val,
+                preferred_light_days=payload.get("preferred_light_days") or [],
+                unavailable_days=payload.get("unavailable_days") or [],
+                preferred_shift=pref_shift_val,
+            )
+            old_name = str(payload.get("old_name") or "").strip() or None
+            await repo.upsert_teacher(t, old_name=old_name)
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"ok": True, "teacher": t.model_dump()})
+
+    async def handle_admin_year_curriculum(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json()
+        action = payload.get("action", "upsert")
+        if action == "delete":
+            item_id = int(payload.get("id") or 0)
+            if not item_id:
+                return web.json_response({"error": "Не указан id строки"}, status=400)
+            await repo.delete_curriculum_item(item_id)
+            return web.json_response({"ok": True})
+        try:
+            f_day_raw = payload.get("fixed_day")
+            f_slot_raw = payload.get("fixed_slot")
+            item = CurriculumItem(
+                id=int(payload["id"]) if payload.get("id") else None,
+                class_name=str(payload.get("class_name") or "").strip(),
+                subject=str(payload.get("subject") or "").strip(),
+                hours_per_week=int(payload.get("hours_per_week") or 1),
+                teacher_1=str(payload.get("teacher_1") or "").strip(),
+                is_split=bool(payload.get("is_split", False)),
+                teacher_2=str(payload.get("teacher_2") or "").strip() or None,
+                subject_2=str(payload.get("subject_2") or "").strip() or None,
+                is_paired=bool(payload.get("is_paired", False)),
+                max_per_day=int(payload.get("max_per_day") or 2),
+                fixed_day=int(f_day_raw) if str(f_day_raw if f_day_raw is not None else "").strip() != "" else None,
+                fixed_slot=int(f_slot_raw) if str(f_slot_raw if f_slot_raw is not None else "").strip() != "" else None,
+                required_room_1=str(payload.get("required_room_1") or "").strip() or None,
+                required_room_2=str(payload.get("required_room_2") or "").strip() or None,
+            )
+            saved_id = await repo.upsert_curriculum_item(item)
+            item.id = saved_id
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"ok": True, "item": item.model_dump()})
+
+    async def handle_admin_year_excel_preview(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json()
+        raw_b64 = str(payload.get("data_base64", "")).strip()
+        if "," in raw_b64 and raw_b64.startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        if not raw_b64:
+            return web.json_response({"error": "Файл не передан"}, status=400)
+        try:
+            raw_bytes = base64.b64decode(raw_b64)
+        except Exception:
+            return web.json_response({"error": "Некорректный формат base64"}, status=400)
+
+        parsed = parse_excel_upload(raw_bytes)
+        errors = list(parsed.errors)
+        warnings = list(parsed.warnings)
+        if not errors:
+            val = validate_school_data(parsed.classes, parsed.rooms, parsed.teachers, parsed.curriculum)
+            errors.extend(val.errors)
+            warnings.extend(val.warnings)
+
+        preview_id = uuid.uuid4().hex[:12]
+        while len(excel_previews) >= 10:
+            oldest_key = next(iter(excel_previews))
+            excel_previews.pop(oldest_key, None)
+        excel_previews[preview_id] = (parsed, errors)
+        return web.json_response(
+            {
+                "preview_id": preview_id,
+                "valid": len(errors) == 0,
+                "errors": errors,
+                "warnings": warnings,
+                "counts": {
+                    "classes": len(parsed.classes),
+                    "rooms": len(parsed.rooms),
+                    "teachers": len(parsed.teachers),
+                    "curriculum": len(parsed.curriculum),
+                },
+            }
+        )
+
+    async def handle_admin_year_excel_save(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json()
+        preview_id = str(payload.get("preview_id", "")).strip()
+        entry = excel_previews.get(preview_id)
+        if not entry:
+            return web.json_response({"error": "Предпросмотр устарел или не найден. Проверьте файл ещё раз."}, status=404)
+        parsed, errors = entry
+        if errors:
+            return web.json_response({"error": "Нельзя сохранить файл с ошибками проверки", "errors": errors}, status=400)
+        await repo.replace_school_data(parsed.classes, parsed.rooms, parsed.teachers, parsed.curriculum)
+        if parsed.settings is not None:
+            await repo.save_settings(parsed.settings)
+        excel_previews.pop(preview_id, None)
+        return web.json_response(
+            {
+                "ok": True,
+                "counts": {
+                    "classes": len(parsed.classes),
+                    "rooms": len(parsed.rooms),
+                    "teachers": len(parsed.teachers),
+                    "curriculum": len(parsed.curriculum),
+                },
+            }
+        )
+
+    async def handle_admin_year_generate(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json() if request.can_read_body else {}
+        preserve_days = bool(payload.get("preserve_days", False))
+        classes = await repo.get_classes()
+        rooms = await repo.get_rooms()
+        teachers = await repo.get_teachers()
+        curriculum = await repo.get_curriculum()
+        settings = await repo.get_settings()
+        existing = await repo.get_master_schedule() if preserve_days else []
+        res = await asyncio.to_thread(
+            solve_schedule,
+            classes,
+            rooms,
+            teachers,
+            curriculum,
+            settings,
+            preserve_days_from=existing if (preserve_days and existing) else None,
+        )
+        if not res.success:
+            return web.json_response({"error": "\n".join(res.errors), "warnings": res.warnings}, status=400)
+        await repo.save_master_schedule(res.lessons, res.canteen_assignments)
+        return web.json_response(
+            {
+                "ok": True,
+                "metrics": res.metrics.model_dump() if res.metrics else None,
+                "warnings": res.warnings,
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # Admin: «День» (/day — candidates, manual replace, no-replacement, swap, broadcast)
+    # ------------------------------------------------------------------
+    async def handle_admin_day_get(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        date_str = request.query.get("date", "").strip() or get_next_school_dates(1)[0]
+        try:
+            wd = date_to_weekday(date_str)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        absent = await repo.get_absent_teachers(date_str)
+        overrides = await repo.get_daily_overrides(date_str)
+        lessons, bells, shortened = await get_effective_day_schedule(repo, date_str)
+        items = []
+        for l in sorted(lessons, key=lambda x: (x.class_name, x.global_slot)):
+            shift = get_shift_for_grade(parse_grade_from_class_name(l.class_name))
+            b = bells.get(l.global_slot)
+            items.append(
+                {
+                    "class_name": l.class_name,
+                    "shift": shift,
+                    "local_slot": global_to_shift_lesson(l.global_slot, shift),
+                    "global_slot": l.global_slot,
+                    "time": b.time_range if b else f"слот {l.global_slot}",
+                    "subject": l.subject,
+                    "teacher_1": l.teacher_1,
+                    "room_1": l.room_1,
+                    "is_split": l.is_split,
+                    "subject_2": l.subject_2,
+                    "teacher_2": l.teacher_2,
+                    "room_2": l.room_2,
+                    "is_substituted": l.is_substituted,
+                    "substitution_note": l.substitution_note,
+                }
+            )
+        return web.json_response(
+            {
+                "date": date_str,
+                "day": wd,
+                "day_name": DAY_NAMES_RU[wd],
+                "absent_teachers": absent,
+                "shortened": shortened.model_dump() if shortened else None,
+                "overrides_count": len(overrides),
+                "lessons": items,
+            }
+        )
+
+    async def handle_admin_day_candidates(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json()
+        date_str = str(payload.get("date_str", "")).strip()
+        if not date_str:
+            return web.json_response({"error": "Missing date_str"}, status=400)
+        slots_spec = payload.get("slots") or []
+        for_group = payload.get("group")
+        target_teacher = str(payload.get("teacher_name") or "").strip()
+
+        lessons, _, _ = await get_effective_day_schedule(repo, date_str)
+        teachers = await repo.get_teachers()
+        rooms = await repo.get_rooms()
+        absent = set(await repo.get_absent_teachers(date_str))
+
+        by_key = {(l.class_name, l.global_slot): l for l in lessons}
+        target_lessons = []
+        if slots_spec:
+            for sp in slots_spec:
+                les = by_key.get((sp.get("class_name"), int(sp.get("global_slot", 0))))
+                if les:
+                    target_lessons.append(les)
+        elif target_teacher:
+            target_lessons = [
+                l for l in lessons if l.teacher_1 == target_teacher or (l.is_split and l.teacher_2 == target_teacher)
+            ]
+
+        all_cands, partial_cands = rank_candidates_for_lessons(
+            target_lessons,
+            lessons,
+            teachers,
+            rooms,
+            absent,
+            for_group=int(for_group) if for_group in (1, 2) else None,
+        )
+
+        def _dump_cand(c):
+            return {
+                "teacher_name": c.teacher_name,
+                "can_take_all": c.can_take_all,
+                "available_global_slots": c.available_global_slots,
+                "available_local_slots": c.available_local_slots,
+                "total_requested": c.total_requested,
+                "rooms_by_slot": {str(k): v for k, v in c.rooms_by_slot.items()},
+                "same_subject": c.same_subject,
+                "current_day_hours": c.current_day_hours,
+                "max_hours_per_day": c.max_hours_per_day,
+                "exceeds_daily_limit": c.exceeds_daily_limit,
+                "warnings": c.warnings,
+            }
+
+        return web.json_response(
+            {
+                "all_lessons": [_dump_cand(c) for c in all_cands],
+                "partial_lessons": [_dump_cand(c) for c in partial_cands],
+            }
+        )
+
+    async def handle_admin_day_replace(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json()
+        date_str = str(payload.get("date_str", "")).strip()
+        cand_teacher = str(payload.get("teacher_name", "")).strip()
+        slots_spec = payload.get("slots") or []
+        custom_room = str(payload.get("custom_room") or "").strip() or None
+        reason = str(payload.get("reason") or "Ручная замена").strip()
+        if not date_str or not cand_teacher or not slots_spec:
+            return web.json_response({"error": "Укажите дату, учителя и уроки для замены"}, status=400)
+
+        lessons, _, _ = await get_effective_day_schedule(repo, date_str)
+        rooms = await repo.get_rooms()
+        teachers = {t.name: t for t in await repo.get_teachers()}
+        t_obj = teachers.get(cand_teacher)
+        by_key = {(l.class_name, l.global_slot): l for l in lessons}
+
+        overrides = []
+        for sp in slots_spec:
+            cls_name = str(sp.get("class_name", "")).strip()
+            g_slot = int(sp.get("global_slot", 0))
+            les = by_key.get((cls_name, g_slot))
+            if not les:
+                continue
+            grp = sp.get("group")
+            # Hard block ONLY on time conflict
+            conflict = any(
+                x.global_slot == g_slot
+                and not (x.class_name == cls_name)
+                and (x.teacher_1 == cand_teacher or x.teacher_2 == cand_teacher)
+                for x in lessons
+            )
+            if conflict:
+                return web.json_response(
+                    {"error": f"{cand_teacher} уже занят в этом слоте (конфликт по времени)."},
+                    status=400,
+                )
+            if les.is_split and grp in (1, 2):
+                excl = {les.room_2} if grp == 1 and les.room_2 else ({les.room_1} if grp == 2 else set())
+                subj = les.subject if grp == 1 else (les.subject_2 or les.subject)
+                rm = custom_room or pick_free_room_for_slot(subj, t_obj.home_room if t_obj else None, lessons, g_slot, rooms, exclude_rooms=excl)
+                rm = rm or (les.room_1 if grp == 1 else les.room_2)
+                ov = build_replace_override(
+                    date_str,
+                    les,
+                    sub_teacher_1=cand_teacher if grp == 1 else les.teacher_1,
+                    sub_room_1=rm if grp == 1 else les.room_1,
+                    sub_teacher_2=cand_teacher if grp == 2 else les.teacher_2,
+                    sub_room_2=rm if grp == 2 else les.room_2,
+                    reason=reason,
+                )
+            else:
+                rm = custom_room or pick_free_room_for_slot(les.subject, t_obj.home_room if t_obj else les.room_1, lessons, g_slot, rooms)
+                rm = rm or les.room_1
+                ov = build_replace_override(date_str, les, sub_teacher_1=cand_teacher, sub_room_1=rm, reason=reason)
+            overrides.append(ov)
+
+        if overrides:
+            await repo.save_daily_overrides_batch(overrides)
+        return web.json_response({"ok": True, "applied": len(overrides)})
+
+    async def handle_admin_day_no_replacement(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json()
+        date_str = str(payload.get("date_str", "")).strip()
+        if not date_str:
+            return web.json_response({"error": "Missing date_str"}, status=400)
+        class_names = {str(c).strip() for c in (payload.get("class_names") or []) if str(c).strip()}
+        absent = set(await repo.get_absent_teachers(date_str)) | {
+            str(t).strip() for t in (payload.get("absent_teachers") or []) if str(t).strip()
+        }
+        explicit_slots = payload.get("slots") or []
+
+        lessons, _, _ = await get_effective_day_schedule(repo, date_str)
+        rooms = await repo.get_rooms()
+
+        if absent and class_names:
+            ovs, notes = leave_classes_without_replacement(date_str, class_names, absent, lessons, rooms)
+        elif absent:
+            ovs, notes = leave_classes_without_replacement(date_str, set(), absent, lessons, rooms)
+        elif explicit_slots:
+            by_key = {(l.class_name, l.global_slot): l for l in lessons}
+            sim = [l.model_copy(deep=True) for l in lessons]
+            ovs = []
+            notes = []
+            touched = set()
+            for sp in explicit_slots:
+                c_name = str(sp.get("class_name", "")).strip()
+                g_slot = int(sp.get("global_slot", 0))
+                grp = sp.get("group")
+                les = by_key.get((c_name, g_slot))
+                if not les:
+                    continue
+                touched.add(c_name)
+                if les.is_split and grp in (1, 2):
+                    ovs.append(build_cancel_override(date_str, les, reason=f"Оставлен без замены ({grp} гр.)", cancelled_group=int(grp)))
+                else:
+                    ovs.append(build_cancel_override(date_str, les, reason="Оставлен без замены"))
+                    sim = [x for x in sim if not (x.class_name == c_name and x.global_slot == g_slot)]
+            for cn in sorted(touched):
+                comp_ovs, comp_notes = compact_class_day(date_str, cn, sim, rooms)
+                ovs.extend(comp_ovs)
+                notes.extend(comp_notes)
+        else:
+            return web.json_response({"error": "Выберите учителей или уроки/классы для отмены без замены"}, status=400)
+
+        if ovs:
+            await repo.save_daily_overrides_batch(ovs)
+        return web.json_response({"ok": True, "applied": len(ovs), "logs": notes})
+
+    async def handle_admin_day_swap(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json()
+        date_str = str(payload.get("date_str", "")).strip()
+        class_name = str(payload.get("class_name", "")).strip()
+        slot_a = int(payload.get("slot_a") or 0)
+        slot_b = int(payload.get("slot_b") or 0)
+        if not date_str or not class_name or not slot_a or not slot_b:
+            return web.json_response({"error": "Укажите дату, класс и два урока"}, status=400)
+
+        lessons, _, _ = await get_effective_day_schedule(repo, date_str)
+        rooms = await repo.get_rooms()
+        ok, ovs, msgs = validate_and_build_swap(date_str, class_name, slot_a, slot_b, lessons, rooms)
+        if not ok:
+            return web.json_response({"error": "; ".join(msgs), "conflicts": msgs}, status=400)
+        await repo.save_daily_overrides_batch(ovs)
+        return web.json_response({"ok": True, "messages": msgs})
+
+    async def handle_admin_day_broadcast(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        payload = await request.json()
+        date_str = str(payload.get("date_str", "")).strip()
+        if not date_str:
+            return web.json_response({"error": "Missing date_str"}, status=400)
+        overrides = await repo.get_daily_overrides(date_str)
+        if not overrides:
+            return web.json_response({"error": "На эту дату нет изменений для рассылки"}, status=400)
+        tg_bot = app.get(BOT_KEY)
+        if tg_bot is None:
+            return web.json_response({"error": "Бот недоступен для рассылки"}, status=503)
+        sent_count = await broadcast_day_substitutions(tg_bot, repo, date_str)
+        return web.json_response({"ok": True, "sent": sent_count})
+
     app.router.add_get("/", handle_index)
     app.router.add_get("/api/health", handle_health)
     app.router.add_get("/api/bootstrap", handle_bootstrap)
@@ -541,6 +1071,7 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
     app.router.add_get("/api/schedule/room", handle_room_schedule)
     app.router.add_get("/api/schedule/school", handle_school_schedule)
     app.router.add_get("/api/export/school.xlsx", handle_export_school_xlsx)
+    app.router.add_get("/api/export/template.xlsx", handle_export_template)
     app.router.add_post("/api/export/school-to-chat", handle_export_school_to_chat)
     app.router.add_get("/api/bells", handle_bells)
     app.router.add_get("/api/substitutions", handle_substitutions)
@@ -549,4 +1080,18 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
     app.router.add_post("/api/admin/absence/toggle", handle_admin_absence_toggle)
     app.router.add_post("/api/admin/substitutions/auto", handle_admin_auto_subs)
     app.router.add_post("/api/admin/substitutions/clear", handle_admin_clear_subs)
+    app.router.add_get("/api/admin/year", handle_admin_year_get)
+    app.router.add_post("/api/admin/year/class", handle_admin_year_class)
+    app.router.add_post("/api/admin/year/room", handle_admin_year_room)
+    app.router.add_post("/api/admin/year/teacher", handle_admin_year_teacher)
+    app.router.add_post("/api/admin/year/curriculum", handle_admin_year_curriculum)
+    app.router.add_post("/api/admin/year/excel/preview", handle_admin_year_excel_preview)
+    app.router.add_post("/api/admin/year/excel/save", handle_admin_year_excel_save)
+    app.router.add_post("/api/admin/year/generate", handle_admin_year_generate)
+    app.router.add_get("/api/admin/day", handle_admin_day_get)
+    app.router.add_post("/api/admin/day/candidates", handle_admin_day_candidates)
+    app.router.add_post("/api/admin/day/replace", handle_admin_day_replace)
+    app.router.add_post("/api/admin/day/no-replacement", handle_admin_day_no_replacement)
+    app.router.add_post("/api/admin/day/swap", handle_admin_day_swap)
+    app.router.add_post("/api/admin/day/broadcast", handle_admin_day_broadcast)
     return app

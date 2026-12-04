@@ -164,3 +164,55 @@ def test_full_45_class_real_school_solve() -> None:
     violations = audit_hard_constraints(classes, rooms, teachers, curriculum, res.lessons)
     assert violations == [], f"Found hard violations: {violations[:10]}"
     assert res.metrics.cross_shift_days == 0
+
+
+def test_balanced_load_required_rooms_and_preserve_days() -> None:
+    classes = [SchoolClass(name="5А")]
+    rooms = [
+        Room(number="203", floor=2, room_type="general"),
+        Room(number="204", floor=2, room_type="general"),
+        Room(number="305", floor=3, room_type="general"),
+    ]
+    teachers = [
+        Teacher(name="Иванова", subjects=["Рус.яз."], home_room="203", max_hours_per_week=10, homeroom_class="5А"),
+        Teacher(name="Петрова", subjects=["Матем."], home_room="204", max_hours_per_week=10),
+    ]
+    curriculum = [
+        CurriculumItem(id=1, class_name="5А", subject="Рус.яз.", hours_per_week=5, teacher_1="Иванова", required_room_1="305"),
+        CurriculumItem(id=2, class_name="5А", subject="Матем.", hours_per_week=5, teacher_1="Петрова"),
+    ]
+
+    res1 = solve_schedule(classes, rooms, teachers, curriculum, SolverSettings(solver_time_limit=10))
+    assert res1.success, res1.errors
+    assert audit_hard_constraints(classes, rooms, teachers, curriculum, res1.lessons) == []
+
+    # 10 hours over 5 days -> exactly 2 lessons/day (diff == 0 <= 1) and Shift 1 starts at slot 1
+    by_day: dict[int, list] = defaultdict(list)
+    for les in res1.lessons:
+        by_day[les.day].append(les)
+        if les.subject == "Рус.яз.":
+            assert les.room_1 == "305"
+    assert all(len(v) == 2 for v in by_day.values())
+    assert all(any(l.global_slot == 1 for l in v) for v in by_day.values())
+
+    # Recalculate preserving days: every curriculum item's weekday counts stay identical
+    orig_day_counts = defaultdict(int)
+    for l in res1.lessons:
+        orig_day_counts[(l.curriculum_id, l.day)] += 1
+
+    res2 = solve_schedule(classes, rooms, teachers, curriculum, SolverSettings(solver_time_limit=10), preserve_days_from=res1.lessons)
+    assert res2.success, res2.errors
+    new_day_counts = defaultdict(int)
+    for l in res2.lessons:
+        new_day_counts[(l.curriculum_id, l.day)] += 1
+    assert new_day_counts == orig_day_counts
+
+
+def test_weekly_teacher_limit_validation() -> None:
+    classes = [SchoolClass(name="5А")]
+    rooms = [Room(number="203", room_type="general")]
+    teachers = [Teacher(name="Иванова", max_hours_per_day=6, max_hours_per_week=4)]
+    curriculum = [CurriculumItem(class_name="5А", subject="Рус.яз.", hours_per_week=5, teacher_1="Иванова")]
+    res = solve_schedule(classes, rooms, teachers, curriculum)
+    assert not res.success
+    assert any("превышает лимит" in e for e in res.errors)

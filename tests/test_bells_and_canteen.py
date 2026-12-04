@@ -62,11 +62,12 @@ def test_canteen_packing_younger_to_older_8_tables() -> None:
     assert len(assignments) == len(classes) == 45
 
     for shift in (1, 2):
-        for brk in (2, 3, 4):
+        expected_breaks = (2, 3, 4) if shift == 1 else (1, 2, 3)
+        for brk in expected_breaks:
             in_brk = [a for a in assignments if a.shift == shift and a.break_number == brk]
             assert len(in_brk) <= 8
 
-        # Verify monotonic non-decreasing grades across breaks 2 -> 3 -> 4
+        # Verify monotonic non-decreasing grades across shift canteen breaks
         ordered = [a for a in assignments if a.shift == shift]
         ordered.sort(key=lambda a: (a.break_number, a.table_number))
         grades = [a.grade for a in ordered]

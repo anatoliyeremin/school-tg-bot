@@ -670,6 +670,83 @@
       color: var(--danger);
     }
 
+    .pick-item.sel-green,
+    .sel-green {
+      background: rgba(52, 199, 89, 0.16) !important;
+      border-color: #22c55e !important;
+      color: #15803d !important;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .pick-item.sel-green,
+      .sel-green {
+        color: #4ade80 !important;
+      }
+    }
+
+    .seg.scroll-seg {
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .seg.scroll-seg::-webkit-scrollbar { display: none; }
+    .seg.scroll-seg button { flex: 0 0 auto; padding: 7px 11px; }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .form-grid .full {
+      grid-column: 1 / -1;
+    }
+
+    .field-lbl {
+      display: block;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--subtitle);
+      margin-bottom: 3px;
+    }
+
+    .hig-input {
+      width: 100%;
+      height: 38px;
+      border: 0.5px solid var(--sep);
+      border-radius: 9px;
+      padding: 0 10px;
+      background: var(--bg-page);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 14px;
+      outline: none;
+    }
+
+    .hig-input:focus {
+      border-color: var(--accent);
+    }
+
+    .warn-tag {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--warn-bg);
+      color: var(--warn);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .ok-tag {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(52, 199, 89, 0.16);
+      color: #16a34a;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
     .grid2 {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -1148,8 +1225,25 @@ const S = {
   bellsData: null,
   subsData: null,
   subsShift: 0,
+  daySubTab: 'subs', // subs | swap | list
+  dayData: null,
+  dayPickMode: 'absent', // absent | manual
+  manualTeacher: '',
+  selectedDayClasses: [],
+  selectedDaySlots: [], // [{class_name, global_slot, group}]
+  dayCandidates: null,
+  selectedCandidate: null,
+  swapClass: '',
+  swapSlots: [], // [global_slot_a, global_slot_b]
   showTeacherPicker: false,
   absentQuery: '',
+  yearData: null,
+  yearTab: 'classes', // classes | rooms | teachers | curriculum | excel | solve
+  yearQuery: '',
+  yearEditObj: null,
+  yearPreview: null,
+  preserveDays: true,
+  solvingNow: false,
 };
 
 function toast(msg) {
@@ -1179,7 +1273,20 @@ async function loadBootstrap() {
   else if (u.class_name) badge.textContent = u.class_name;
   else badge.textContent = 'Просмотр';
 
-  if (!S.selectedDate && S.boot.dates.length) S.selectedDate = S.boot.dates[0];
+  const navSubs = document.querySelector('#nav button[data-tab="subs"] span');
+  const navAdmin = document.querySelector('#nav button[data-tab="admin"] span');
+  if (navSubs) navSubs.textContent = u.is_admin ? 'День' : 'Замены';
+  if (navAdmin) navAdmin.textContent = u.is_admin ? 'Уч. год' : 'Панель';
+
+  const urlParams = (() => {
+    try { return new URLSearchParams(window.location.search); } catch (_) { return null; }
+  })();
+  const urlDate = urlParams ? (urlParams.get('date') || '').trim() : '';
+  const urlTab = urlParams ? (urlParams.get('tab') || '').trim() : '';
+  const urlMode = urlParams ? (urlParams.get('mode') || '').trim() : '';
+
+  if (urlDate) S.selectedDate = urlDate;
+  else if (!S.selectedDate && S.boot.dates.length) S.selectedDate = S.boot.dates[0];
 
   const savedClass = storeGet('st_class');
   const savedTeacher = storeGet('st_teacher');
@@ -1214,16 +1321,16 @@ async function loadBootstrap() {
     }
   }
 
-  const urlMode = (() => {
-    try { return new URLSearchParams(window.location.search).get('mode') || ''; } catch (_) { return ''; }
-  })();
-
   if (urlMode === 'school') {
     S.mode = 'school';
   } else if (savedMode && ['class', 'teacher', 'room', 'school'].includes(savedMode)) {
     S.mode = savedMode;
   } else if (u.role === 'teacher' && u.teacher_name) {
     S.mode = 'teacher';
+  }
+  if (urlTab && ['sched', 'bells', 'subs', 'admin'].includes(urlTab)) {
+    S.tab = urlTab;
+    document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
   }
 }
 
@@ -1252,6 +1359,16 @@ async function loadBells() {
 
 async function loadSubs() {
   S.subsData = await api(`/api/substitutions?date=${encodeURIComponent(S.selectedDate)}`);
+  if (S.boot && S.boot.user && S.boot.user.is_admin) {
+    S.dayData = await api(`/api/admin/day?date=${encodeURIComponent(S.selectedDate)}`).catch(() => null);
+    if (!S.swapClass && S.boot.classes.length) S.swapClass = S.boot.classes[0].name;
+  }
+}
+
+async function loadYear() {
+  if (S.boot && S.boot.user && S.boot.user.is_admin) {
+    S.yearData = await api('/api/admin/year');
+  }
 }
 
 function buildSelectorHtml() {
@@ -1638,11 +1755,12 @@ function renderBells() {
   let content = '';
   if (S.bellsTab === 'cant') {
     const items = d.canteen.filter(c => c.shift === S.canteenShift);
+    const shiftBreaks = S.canteenShift === 1 ? [2, 3, 4] : [1, 2, 3];
     const shiftSeg = `<div class="seg">
-      <button class="${S.canteenShift === 1 ? 'on' : ''}" data-canteen-shift="1">1 смена (5, 9–11)</button>
-      <button class="${S.canteenShift === 2 ? 'on' : ''}" data-canteen-shift="2">2 смена (6–8)</button>
+      <button class="${S.canteenShift === 1 ? 'on' : ''}" data-canteen-shift="1">1 смена (2–4 пер.)</button>
+      <button class="${S.canteenShift === 2 ? 'on' : ''}" data-canteen-shift="2">2 смена (1–3 пер.)</button>
     </div>`;
-    const breaksHtml = [2, 3, 4].map(brk => {
+    const breaksHtml = shiftBreaks.map(brk => {
       const list = items.filter(c => c.break_number === brk);
       const chips = list.length
         ? list.map(c => `<span class="chip">${E(c.class_name)} · ст. ${c.table_number}</span>`).join('')
@@ -1672,7 +1790,7 @@ function renderBells() {
       rows = d.regular.filter(b => b.shift2_lesson !== null).map(b => [
         b.shift2_lesson === 0 ? '0* урок' : `${b.shift2_lesson} урок`,
         b.time,
-        [2, 3, 4].includes(b.shift2_lesson) ? 'Столовая' : '',
+        [1, 2, 3].includes(b.shift2_lesson) ? 'Столовая' : '',
       ]);
     } else {
       rows = d.monday.map(b => [
@@ -1697,11 +1815,181 @@ function buildAbsentPickerHtml() {
   const d = S.subsData;
   const absSet = new Set((d && d.absent_teachers) || []);
   const aq = S.absentQuery.trim().toLowerCase();
-  const list = b.teachers.filter(t => !aq || t.name.toLowerCase().includes(aq));
+  const list = b.teachers.filter(t => !aq || t.name.toLowerCase().includes(aq) || (t.subjects || []).some(s => s.toLowerCase().includes(aq)));
   if (!list.length) return `<div class="tch-subj" style="padding:10px 2px">Учителя не найдены</div>`;
-  return `<div class="picker-grid">${list.map(t =>
-    `<button class="pick-item${absSet.has(t.name) ? ' on' : ''}" data-toggle-absent="${E(t.name)}">${E(t.name)}</button>`
-  ).join('')}</div>`;
+  return `<div class="picker-grid">${list.map(t => {
+    const isSel = S.dayPickMode === 'absent' ? absSet.has(t.name) : S.manualTeacher === t.name;
+    const act = S.dayPickMode === 'absent' ? `data-toggle-absent="${E(t.name)}"` : `data-pick-manual-teacher="${E(t.name)}"`;
+    return `<button class="pick-item${isSel ? ' sel-green' : ''}" ${act}>${E(t.name)}</button>`;
+  }).join('')}</div>`;
+}
+
+function buildDayCandidatesHtml() {
+  const dc = S.dayCandidates;
+  if (!dc) return '';
+  const renderCandList = (list, isAll) => list.map(c => {
+    const slotsStr = (c.available_local_slots || []).join(', ');
+    const isSel = S.selectedCandidate === c.teacher_name;
+    const warns = (c.warnings || []).map(w => `<span class="warn-tag">${E(w)}</span>`).join(' ');
+    const badge = isAll
+      ? `<span class="ok-tag">все ${c.total_requested} ур.</span>`
+      : `<span class="warn-tag">ур.: ${E(slotsStr)}</span>`;
+    return `
+      <button class="tch-row${isSel ? ' sel-green' : ''}" data-select-cand="${E(c.teacher_name)}">
+        <div>
+          <div class="tch-name">${E(c.teacher_name)}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px">${badge} ${warns}</div>
+        </div>
+        <span class="room-pill">${c.current_day_hours}/${c.max_hours_per_day} ур.</span>
+      </button>`;
+  }).join('');
+
+  const confirmBar = S.selectedCandidate ? `
+    <div style="padding:10px 14px;border-top:0.5px solid var(--sep);display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--accent-soft)">
+      <div style="font-size:13px"><b>${E(S.selectedCandidate)}</b></div>
+      <button class="btn" data-action="confirmReplace">Подтвердить замену</button>
+    </div>` : '';
+
+  const allHtml = dc.all_lessons.length
+    ? `<div class="section-hdr" style="padding-top:10px">Могут взять все уроки (${dc.all_lessons.length})</div>${renderCandList(dc.all_lessons, true)}`
+    : '';
+  const partHtml = dc.partial_lessons.length
+    ? `<div class="section-hdr" style="padding-top:10px">Могут взять часть уроков (${dc.partial_lessons.length})</div>${renderCandList(dc.partial_lessons, false)}`
+    : '';
+  const noneHtml = (!allHtml && !partHtml)
+    ? `<div class="tch-subj" style="padding:14px">Нет свободных кандидатов без накладок по времени.</div>`
+    : '';
+
+  return `<div id="dayCandidatesCard" class="card">${allHtml}${partHtml}${noneHtml}${confirmBar}</div>`;
+}
+
+function buildDaySubsViewHtml() {
+  const b = S.boot;
+  const d = S.subsData;
+  const dayLessons = (S.dayData && S.dayData.lessons) || [];
+  const absSet = new Set((d && d.absent_teachers) || []);
+  const activeTeachers = S.dayPickMode === 'absent'
+    ? absSet
+    : (S.manualTeacher ? new Set([S.manualTeacher]) : new Set());
+
+  const picker = S.showTeacherPicker ? `
+    <div style="margin-top:10px">
+      <div class="seg" style="margin-bottom:8px">
+        <button class="${S.dayPickMode === 'absent' ? 'on' : ''}" data-day-pick-mode="absent">Отсутствующие</button>
+        <button class="${S.dayPickMode === 'manual' ? 'on' : ''}" data-day-pick-mode="manual">Без отметки отсутствия</button>
+      </div>
+      <div class="search-wrap" style="margin-bottom:4px">
+        ${SEARCH_SVG}
+        <input id="absentSearch" class="search" type="search" placeholder="Найти учителя по имени..." value="${E(S.absentQuery)}" />
+      </div>
+      <div id="absentPickerList">${buildAbsentPickerHtml()}</div>
+    </div>` : '';
+
+  const shActive = Boolean(d && d.shortened);
+  const controls = `
+    <div class="card" style="padding:12px 14px">
+      <div style="display:flex;gap:7px;flex-wrap:wrap">
+        <button class="btn sec" data-action="togglePicker">Учителя (${activeTeachers.size})</button>
+        <button class="btn" data-action="autoSubs">Авто-замены</button>
+        <button class="btn sec" data-action="broadcastSubs">📢 Разослать</button>
+        <button class="btn sec" data-action="toggleShortened" data-enable="${shActive ? 'false' : 'true'}">${shActive ? 'Обычный день' : 'Сокр. 30м/4ур'}</button>
+        <button class="btn danger" data-action="clearSubs">Сброс</button>
+      </div>
+      ${picker}
+    </div>`;
+
+  // Target lessons of selected absent / manually picked teacher(s), OR filter by selected class
+  const targetLessons = activeTeachers.size
+    ? dayLessons.filter(l => activeTeachers.has(l.teacher_1) || (l.is_split && activeTeachers.has(l.teacher_2)))
+    : (S.selectedDayClasses.length ? dayLessons.filter(l => S.selectedDayClasses.includes(l.class_name)) : []);
+
+  const involvedClasses = Array.from(new Set(dayLessons
+    .filter(l => !activeTeachers.size || activeTeachers.has(l.teacher_1) || (l.is_split && activeTeachers.has(l.teacher_2)))
+    .map(l => l.class_name))).sort();
+
+  const classPillsHtml = involvedClasses.length ? `
+    <div class="card" style="padding:10px 14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px">
+        <span style="font-size:12.5px;font-weight:600;color:var(--subtitle)">Классы (зелёным — выбранные):</span>
+        <button class="jump-btn" data-action="noReplacement">Оставить без замены</button>
+      </div>
+      <div class="chips" style="margin-top:0">${involvedClasses.map(cn => {
+        const isClsSel = S.selectedDayClasses.includes(cn);
+        return `<button class="pick-item${isClsSel ? ' sel-green' : ''}" style="padding:5px 10px" data-toggle-day-class="${E(cn)}">${E(cn)}</button>`;
+      }).join('')}</div>
+    </div>` : '';
+
+  const slotKey = (cn, gs) => `${cn}:${gs}`;
+  const selectedKeys = new Set(S.selectedDaySlots.map(s => slotKey(s.class_name, s.global_slot)));
+
+  const lessonsHtml = targetLessons.length ? `
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 4px 7px">
+      <span class="section-hdr" style="padding:0">Уроки для замены (${targetLessons.length})</span>
+      <div style="display:flex;gap:6px">
+        <button class="jump-btn" data-action="selectAllDaySlots">Выбрать все</button>
+        ${S.selectedDaySlots.length ? `<button class="btn" style="padding:5px 11px;font-size:12px" data-action="findCandidates">Подобрать замену (${S.selectedDaySlots.length})</button>` : ''}
+      </div>
+    </div>
+    <div class="card">${targetLessons.map(l => {
+      const k = slotKey(l.class_name, l.global_slot);
+      const isSel = selectedKeys.has(k);
+      const grp = l.is_split && activeTeachers.has(l.teacher_2) && !activeTeachers.has(l.teacher_1) ? 2 : (l.is_split && activeTeachers.has(l.teacher_1) ? 1 : 0);
+      const tch = l.is_split && l.teacher_2 ? `${l.teacher_1} / ${l.teacher_2}` : l.teacher_1;
+      return `
+        <button class="tch-row${isSel ? ' sel-green' : ''}" data-toggle-day-slot="${E(l.class_name)}" data-gslot="${l.global_slot}" data-grp="${grp}">
+          <div>
+            <div class="les-title-row">
+              <span class="cls-tag">${E(l.class_name)}</span>
+              <span class="tch-name">${l.local_slot} ур. · ${E(l.subject)}</span>
+            </div>
+            <div class="tch-subj">${E(l.time)} · ${E(tch)} · каб. ${E(l.room_1)}</div>
+          </div>
+          <span class="room-pill">${isSel ? '✓' : 'Выбрать'}</span>
+        </button>`;
+    }).join('')}</div>` : `<div class="empty" style="padding:18px 14px">Нажмите «Учителя» выше, чтобы выбрать отсутствующего или учителя для ручной замены, либо выберите классы для отмены без замены.</div>`;
+
+  return controls + classPillsHtml + lessonsHtml + buildDayCandidatesHtml();
+}
+
+function buildDaySwapViewHtml() {
+  const b = S.boot;
+  const dayLessons = (S.dayData && S.dayData.lessons) || [];
+  const clsName = S.swapClass || (b.classes[0] ? b.classes[0].name : '');
+  const clsLessons = dayLessons.filter(l => l.class_name === clsName);
+
+  const clsOptions = b.classes.map(c =>
+    `<option value="${E(c.name)}"${c.name === clsName ? ' selected' : ''}>${E(c.name)} класс (${c.shift} см.)</option>`
+  ).join('');
+
+  const selSet = new Set(S.swapSlots);
+  const canSwap = S.swapSlots.length === 2;
+  const swapBar = canSwap ? `
+    <div class="detail-card sel-green" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <div style="font-size:13px"><b>Обменять выбранные 2 урока местами?</b><div class="tch-subj">Проверка занятости учителей и кабинетов</div></div>
+      <button class="btn" data-action="doSwap">Поменять</button>
+    </div>` : '';
+
+  const rows = clsLessons.length ? `<div class="card">${clsLessons.map(l => {
+    const isSel = selSet.has(l.global_slot);
+    const tch = l.is_split && l.teacher_2 ? `${l.teacher_1} / ${l.teacher_2}` : l.teacher_1;
+    return `
+      <button class="tch-row${isSel ? ' sel-green' : ''}" data-swap-slot="${l.global_slot}">
+        <div>
+          <div class="tch-name">${l.local_slot} ур. · ${E(l.subject)}</div>
+          <div class="tch-subj">${E(l.time)} · ${E(tch)} · каб. ${E(l.room_1)}</div>
+        </div>
+        <span class="room-pill">${isSel ? 'Выбран' : 'Выбрать'}</span>
+      </button>`;
+  }).join('')}</div>` : `<div class="empty">У класса ${E(clsName)} нет уроков на выбранную дату.</div>`;
+
+  return `
+    <div class="select-wrap">
+      <select id="swapClassSelect" class="hig-select" aria-label="Класс для перестановки">${clsOptions}</select>
+      ${CHEVRON_SVG}
+    </div>
+    <div class="meta-strip"><span>Выберите 2 урока в списке ниже, чтобы поменять их местами внутри дня (годовая сетка не меняется)</span></div>
+    ${swapBar}
+    ${rows}`;
 }
 
 function renderSubs() {
@@ -1715,40 +2003,17 @@ function renderSubs() {
       ${CHEVRON_SVG}
     </div>`;
 
-  if (!d) return dateSelect + `<div class="empty">Загрузка замен…</div>`;
+  if (!d) return dateSelect + `<div class="empty">Загрузка данных дня…</div>`;
 
   const isAdmin = Boolean(b.user && b.user.is_admin);
-  let adminControls = '';
-  if (isAdmin) {
-    const absSet = new Set(d.absent_teachers || []);
-    const picker = S.showTeacherPicker ? `
-      <div style="margin-top:10px">
-        <div class="search-wrap" style="margin-bottom:4px">
-          ${SEARCH_SVG}
-          <input id="absentSearch" class="search" type="search" placeholder="Найти учителя по имени..." value="${E(S.absentQuery)}" />
-        </div>
-        <div id="absentPickerList">${buildAbsentPickerHtml()}</div>
-      </div>` : '';
-    const shActive = Boolean(d.shortened);
-    adminControls = `
-      <div class="card" style="padding:12px 14px">
-        <div style="display:flex;gap:7px;flex-wrap:wrap">
-          <button class="btn sec" data-action="togglePicker">Отсутствуют (${absSet.size})</button>
-          <button class="btn" data-action="autoSubs">Авто-замены</button>
-          <button class="btn sec" data-action="toggleShortened" data-enable="${shActive ? 'false' : 'true'}">${shActive ? 'Обычный день' : 'Сокр. 30м/4ур'}</button>
-          <button class="btn danger" data-action="clearSubs">Сброс</button>
-        </div>
-        ${picker}
-      </div>`;
-  }
-
   const absTxt = (d.absent_teachers || []).length ? d.absent_teachers.join(', ') : 'нет';
   const filtered = S.subsShift ? d.overrides.filter(o => o.shift === S.subsShift) : d.overrides;
   const actLabel = { replace: 'Замена', cancel: 'Отмена', move_in: 'Перенос', move_out: 'Сдвиг' };
 
   const listHtml = filtered.length ? `<div class="card">${filtered.map(o => {
     const subjHtml = (o.action === 'cancel' || o.action === 'move_out') ? `<s>${E(o.subject || 'Урок')}</s>` : E(o.subject || 'Урок');
-    const detail = o.action === 'cancel' ? `Отменён (${o.reason})`
+    const detail = o.action === 'cancel'
+      ? (o.cancelled_group ? `Отменён (${o.cancelled_group} гр.: ${o.reason})` : `Отменён (${o.reason})`)
       : o.action === 'move_out' ? `Перенесён (${o.reason})`
       : (o.is_split && o.new_teacher_2) ? `${o.new_teacher_1} (${o.new_room_1}) / ${o.new_teacher_2} (${o.new_room_2})`
       : `${o.new_teacher_1 || ''} · каб. ${o.new_room_1 || ''}`;
@@ -1763,9 +2028,7 @@ function renderSubs() {
       </div>`;
   }).join('')}</div>` : `<div class="empty">Замен и изменений на ${E(d.date)} пока нет</div>`;
 
-  return `
-    ${dateSelect}
-    ${adminControls}
+  const summaryHtml = `
     <div class="meta-strip" style="padding-bottom:10px">
       <span>Отсутствуют: <b style="color:var(--text)">${E(absTxt)}</b></span>
       ${d.affected_count ? `<span class="warn-pill" style="background:rgba(255,59,48,.14);color:var(--danger)">Не распределено: ${d.affected_count}</span>` : ''}
@@ -1776,8 +2039,169 @@ function renderSubs() {
       <button class="${S.subsShift === 1 ? 'on' : ''}" data-subs-shift="1">1 смена</button>
       <button class="${S.subsShift === 2 ? 'on' : ''}" data-subs-shift="2">2 смена</button>
     </div>
-    ${listHtml}
-  `;
+    ${listHtml}`;
+
+  if (!isAdmin) return dateSelect + summaryHtml;
+
+  const subTabs = `
+    <div class="seg">
+      <button class="${S.daySubTab === 'subs' ? 'on' : ''}" data-day-sub-tab="subs">Замены</button>
+      <button class="${S.daySubTab === 'swap' ? 'on' : ''}" data-day-sub-tab="swap">Перестановка</button>
+      <button class="${S.daySubTab === 'list' ? 'on' : ''}" data-day-sub-tab="list">Итог (${d.overrides.length})</button>
+    </div>`;
+
+  let subBody = '';
+  if (S.daySubTab === 'subs') subBody = buildDaySubsViewHtml();
+  else if (S.daySubTab === 'swap') subBody = buildDaySwapViewHtml();
+  else subBody = `<div style="margin-bottom:10px;display:flex;gap:8px"><button class="btn" data-action="broadcastSubs">📢 Разослать замены</button><button class="btn danger" data-action="clearSubs">Сброс</button></div>${summaryHtml}`;
+
+  return dateSelect + subTabs + subBody;
+}
+
+function buildYearListHtml() {
+  const y = S.yearData;
+  if (!y) return `<div class="empty">Загрузка справочников…</div>`;
+  const q = S.yearQuery.trim().toLowerCase();
+
+  if (S.yearTab === 'classes') {
+    const list = y.classes.filter(c => !q || c.name.toLowerCase().includes(q));
+    return list.length ? `<div class="card">${list.map(c => `
+      <div class="simple-row">
+        <div>
+          <div style="font-weight:600">${E(c.name)} класс · ${c.shift} смена</div>
+          <div class="tch-subj">До ${c.max_lessons_per_day} ур./день · ${c.student_count} уч.</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="jump-btn" data-year-edit="class:${E(c.name)}">Изм.</button>
+          <button class="jump-btn" style="color:var(--danger)" data-year-del="class:${E(c.name)}">✕</button>
+        </div>
+      </div>`).join('')}</div>` : `<div class="empty">Классы не найдены</div>`;
+  }
+
+  if (S.yearTab === 'rooms') {
+    const rtMap = Object.fromEntries((y.room_types || []).map(x => [x.key, x.label]));
+    const list = y.rooms.filter(r => !q || r.number.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q));
+    return list.length ? `<div class="card">${list.map(r => `
+      <div class="simple-row">
+        <div>
+          <div style="font-weight:600">каб. ${E(r.number)} · ${r.floor} эт.</div>
+          <div class="tch-subj">${E(rtMap[r.room_type] || r.room_type)} · вмест. ${r.capacity}${r.description ? ` · ${E(r.description)}` : ''}</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="jump-btn" data-year-edit="room:${E(r.number)}">Изм.</button>
+          <button class="jump-btn" style="color:var(--danger)" data-year-del="room:${E(r.number)}">✕</button>
+        </div>
+      </div>`).join('')}</div>` : `<div class="empty">Кабинеты не найдены</div>`;
+  }
+
+  if (S.yearTab === 'teachers') {
+    const list = y.teachers.filter(t => !q || t.name.toLowerCase().includes(q) || (t.subjects || []).some(s => s.toLowerCase().includes(q)));
+    return list.length ? `<div class="card">${list.map(t => {
+      const lim = t.max_hours_per_week ? `${t.max_hours_per_day}/д · ${t.max_hours_per_week}/н` : `${t.max_hours_per_day}/д`;
+      const meta = [t.home_room ? `каб. ${t.home_room}` : '', lim, t.homeroom_class ? `кл.рук. ${t.homeroom_class}` : ''].filter(Boolean).join(' · ');
+      return `
+        <div class="simple-row">
+          <div style="min-width:0;flex:1">
+            <div style="font-weight:600">${E(t.name)}</div>
+            <div class="tch-subj">${E(meta)}${(t.subjects || []).length ? ` · ${E(t.subjects.join(', '))}` : ''}</div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="jump-btn" data-year-edit="teacher:${E(t.name)}">Изм.</button>
+            <button class="jump-btn" style="color:var(--danger)" data-year-del="teacher:${E(t.name)}">✕</button>
+          </div>
+        </div>`;
+    }).join('')}</div>` : `<div class="empty">Учителя не найдены</div>`;
+  }
+
+  if (S.yearTab === 'curriculum') {
+    const list = y.curriculum.filter(i => !q || i.class_name.toLowerCase().includes(q) || i.subject.toLowerCase().includes(q) || i.teacher_1.toLowerCase().includes(q));
+    return list.length ? `<div class="card">${list.slice(0, 80).map(i => {
+      const sub = `${i.hours_per_week} ч/нед · ${i.teacher_1}${i.is_split && i.teacher_2 ? ` / ${i.teacher_2}` : ''}${i.required_room_1 ? ` · обяз. каб. ${i.required_room_1}` : ''}`;
+      return `
+        <div class="simple-row">
+          <div style="min-width:0;flex:1">
+            <div style="font-weight:600"><span class="cls-tag">${E(i.class_name)}</span> ${E(i.subject)}</div>
+            <div class="tch-subj">${E(sub)}</div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="jump-btn" data-year-edit="cur:${i.id}">Изм.</button>
+            <button class="jump-btn" style="color:var(--danger)" data-year-del="cur:${i.id}">✕</button>
+          </div>
+        </div>`;
+    }).join('')}</div>` : `<div class="empty">Строки учебного плана не найдены</div>`;
+  }
+  return '';
+}
+
+function buildYearEditorFormHtml() {
+  const ed = S.yearEditObj;
+  const y = S.yearData;
+  if (!ed || !y) return '';
+  if (ed.kind === 'class') {
+    const d = ed.data || { name: '', student_count: 25 };
+    return `
+      <form id="yearEditForm" class="card" style="padding:12px 14px" data-kind="class">
+        <div style="font-weight:700;margin-bottom:8px">${ed.isNew ? 'Новый класс' : `Класс ${E(d.name)}`}</div>
+        <div class="form-grid">
+          <div><label class="field-lbl">Класс</label><input class="hig-input" name="name" value="${E(d.name)}" placeholder="5А" required /></div>
+          <div><label class="field-lbl">Учеников</label><input class="hig-input" name="student_count" type="number" value="${d.student_count || 25}" /></div>
+        </div>
+        <div style="display:flex;gap:8px"><button class="btn" type="submit">Сохранить</button><button class="btn sec" type="button" data-action="cancelYearEdit">Отмена</button></div>
+      </form>`;
+  }
+  if (ed.kind === 'room') {
+    const d = ed.data || { number: '', floor: 1, room_type: 'general', capacity: 1, description: '' };
+    const rtOpts = (y.room_types || []).map(rt => `<option value="${E(rt.key)}"${d.room_type === rt.key ? ' selected' : ''}>${E(rt.label)}</option>`).join('');
+    return `
+      <form id="yearEditForm" class="card" style="padding:12px 14px" data-kind="room">
+        <div style="font-weight:700;margin-bottom:8px">${ed.isNew ? 'Новый кабинет' : `Кабинет ${E(d.number)}`}</div>
+        <div class="form-grid">
+          <div><label class="field-lbl">Номер</label><input class="hig-input" name="number" value="${E(d.number)}" required /></div>
+          <div><label class="field-lbl">Этаж</label><input class="hig-input" name="floor" type="number" value="${d.floor || 1}" /></div>
+          <div><label class="field-lbl">Профиль</label><select class="hig-input" name="room_type">${rtOpts}</select></div>
+          <div><label class="field-lbl">Вместимость</label><input class="hig-input" name="capacity" type="number" value="${d.capacity || 1}" /></div>
+          <div class="full"><label class="field-lbl">Описание</label><input class="hig-input" name="description" value="${E(d.description || '')}" /></div>
+        </div>
+        <div style="display:flex;gap:8px"><button class="btn" type="submit">Сохранить</button><button class="btn sec" type="button" data-action="cancelYearEdit">Отмена</button></div>
+      </form>`;
+  }
+  if (ed.kind === 'teacher') {
+    const d = ed.data || { name: '', subjects: [], home_room: '', max_hours_per_day: 7, max_hours_per_week: '', homeroom_class: '', preferred_day_off: '' };
+    return `
+      <form id="yearEditForm" class="card" style="padding:12px 14px" data-kind="teacher" data-old-name="${E(ed.isNew ? '' : d.name)}">
+        <div style="font-weight:700;margin-bottom:8px">${ed.isNew ? 'Новый учитель' : E(d.name)}</div>
+        <div class="form-grid">
+          <div class="full"><label class="field-lbl">ФИО</label><input class="hig-input" name="name" value="${E(d.name)}" required /></div>
+          <div class="full"><label class="field-lbl">Предметы (через запятую)</label><input class="hig-input" name="subjects" value="${E((d.subjects || []).join(', '))}" /></div>
+          <div><label class="field-lbl">Кабинет</label><input class="hig-input" name="home_room" value="${E(d.home_room || '')}" /></div>
+          <div><label class="field-lbl">Классное рук.</label><input class="hig-input" name="homeroom_class" value="${E(d.homeroom_class || '')}" placeholder="5А" /></div>
+          <div><label class="field-lbl">Макс. в день</label><input class="hig-input" name="max_hours_per_day" type="number" value="${d.max_hours_per_day || 7}" /></div>
+          <div><label class="field-lbl">Макс. в неделю</label><input class="hig-input" name="max_hours_per_week" type="number" value="${d.max_hours_per_week ?? ''}" /></div>
+          <div><label class="field-lbl">Желаемый выходной (0–4)</label><input class="hig-input" name="preferred_day_off" type="number" min="0" max="4" value="${d.preferred_day_off ?? ''}" /></div>
+        </div>
+        <div style="display:flex;gap:8px"><button class="btn" type="submit">Сохранить</button><button class="btn sec" type="button" data-action="cancelYearEdit">Отмена</button></div>
+      </form>`;
+  }
+  if (ed.kind === 'cur') {
+    const d = ed.data || { id: null, class_name: '', subject: '', hours_per_week: 2, teacher_1: '', is_split: false, teacher_2: '', is_paired: false, required_room_1: '', required_room_2: '' };
+    return `
+      <form id="yearEditForm" class="card" style="padding:12px 14px" data-kind="cur" data-id="${d.id || ''}">
+        <div style="font-weight:700;margin-bottom:8px">${ed.isNew ? 'Новая строка плана' : `${E(d.class_name)} · ${E(d.subject)}`}</div>
+        <div class="form-grid">
+          <div><label class="field-lbl">Класс</label><input class="hig-input" name="class_name" value="${E(d.class_name)}" required /></div>
+          <div><label class="field-lbl">Часов в неделю</label><input class="hig-input" name="hours_per_week" type="number" min="1" value="${d.hours_per_week || 1}" required /></div>
+          <div class="full"><label class="field-lbl">Предмет</label><input class="hig-input" name="subject" value="${E(d.subject)}" required /></div>
+          <div><label class="field-lbl">Учитель 1</label><input class="hig-input" name="teacher_1" value="${E(d.teacher_1)}" required /></div>
+          <div><label class="field-lbl">Обяз. кабинет 1</label><input class="hig-input" name="required_room_1" value="${E(d.required_room_1 || '')}" /></div>
+          <div><label class="field-lbl">Учитель 2 (подгруппа)</label><input class="hig-input" name="teacher_2" value="${E(d.teacher_2 || '')}" /></div>
+          <div><label class="field-lbl">Обяз. кабинет 2</label><input class="hig-input" name="required_room_2" value="${E(d.required_room_2 || '')}" /></div>
+          <div><label class="field-lbl">Деление на 2 гр.</label><select class="hig-input" name="is_split"><option value="0"${!d.is_split ? ' selected' : ''}>Нет</option><option value="1"${d.is_split ? ' selected' : ''}>Да</option></select></div>
+          <div><label class="field-lbl">Обязат. пара</label><select class="hig-input" name="is_paired"><option value="0"${!d.is_paired ? ' selected' : ''}>Нет</option><option value="1"${d.is_paired ? ' selected' : ''}>Да</option></select></div>
+        </div>
+        <div style="display:flex;gap:8px"><button class="btn" type="submit">Сохранить</button><button class="btn sec" type="button" data-action="cancelYearEdit">Отмена</button></div>
+      </form>`;
+  }
+  return '';
 }
 
 function renderAdmin() {
@@ -1795,42 +2219,99 @@ function renderAdmin() {
     </div>`;
 
   if (!isAdmin) {
-    return statsHtml + `<div class="empty">Управление настройками доступно завучу или администратору.</div>`;
+    return statsHtml + `<div class="empty">Управление учебным годом и настройками доступно завучу или администратору.</div>`;
   }
 
-  return statsHtml + `
-    <div class="section-hdr">Параметры расписания</div>
-    <div class="card">
-      <div class="simple-row">
-        <div>
-          <div style="font-weight:600">Режим СанПиН</div>
-          <div class="tch-subj">Сложные предметы на 2–4 уроках</div>
+  const yTabs = `
+    <div class="seg scroll-seg">
+      <button class="${S.yearTab === 'classes' ? 'on' : ''}" data-year-tab="classes">Классы</button>
+      <button class="${S.yearTab === 'rooms' ? 'on' : ''}" data-year-tab="rooms">Кабинеты</button>
+      <button class="${S.yearTab === 'teachers' ? 'on' : ''}" data-year-tab="teachers">Учителя</button>
+      <button class="${S.yearTab === 'curriculum' ? 'on' : ''}" data-year-tab="curriculum">План</button>
+      <button class="${S.yearTab === 'excel' ? 'on' : ''}" data-year-tab="excel">Excel</button>
+      <button class="${S.yearTab === 'solve' ? 'on' : ''}" data-year-tab="solve">Сетка</button>
+    </div>`;
+
+  if (S.yearTab === 'excel') {
+    const pv = S.yearPreview;
+    const previewCard = pv ? `
+      <div class="card" style="padding:12px 14px">
+        <div style="font-weight:700;margin-bottom:6px">${pv.valid ? '✅ Проверка файла пройдена' : '❌ Обнаружены ошибки'}</div>
+        <div class="tch-subj" style="margin-bottom:8px">
+          Классов: <b>${pv.counts.classes}</b> · Кабинетов: <b>${pv.counts.rooms}</b> · Учителей: <b>${pv.counts.teachers}</b> · План: <b>${pv.counts.curriculum}</b>
         </div>
-        <button class="ios-switch${cfg.sanpin_enabled ? ' on' : ''}" data-action="toggleSanpin" aria-label="Режим СанПиН"></button>
+        ${pv.errors.length ? `<div style="color:var(--danger);font-size:12px;margin-bottom:8px">${pv.errors.slice(0, 8).map(e => `• ${E(e)}`).join('<br>')}</div>` : ''}
+        ${pv.warnings.length ? `<div style="color:var(--warn);font-size:12px;margin-bottom:8px">${pv.warnings.slice(0, 5).map(w => `• ${E(w)}`).join('<br>')}</div>` : ''}
+        ${pv.valid ? `<button class="btn" data-action="saveYearExcel">Сохранить в базу</button>` : ''}
+      </div>` : '';
+
+    return statsHtml + yTabs + `
+      <div class="card" style="padding:12px 14px">
+        <div style="font-weight:700;margin-bottom:6px">Загрузка и проверка Excel</div>
+        <div class="tch-subj" style="margin-bottom:10px">Сначала выберите файл и нажмите «Проверить», затем отдельно подтвердите сохранение.</div>
+        <input id="yearExcelFile" type="file" accept=".xlsx" style="margin-bottom:10px;width:100%;font-size:13px" />
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" data-action="previewYearExcel">Проверить файл</button>
+          <a class="btn sec xl-link" href="/api/export/template.xlsx?mode=prefilled" download="shablon_school.xlsx" target="_blank">Шаблон (.xlsx)</a>
+        </div>
       </div>
-      <div class="simple-row">
-        <div>
-          <div style="font-weight:600">Столы в столовой</div>
-          <div class="tch-subj">Макс. классов на перемену</div>
+      ${previewCard}`;
+  }
+
+  if (S.yearTab === 'solve') {
+    return statsHtml + yTabs + `
+      <div class="section-hdr">Параметры и генерация</div>
+      <div class="card">
+        <div class="simple-row">
+          <div>
+            <div style="font-weight:600">Режим СанПиН</div>
+            <div class="tch-subj">Сложные предметы на 2–4 уроках</div>
+          </div>
+          <button class="ios-switch${cfg.sanpin_enabled ? ' on' : ''}" data-action="toggleSanpin" aria-label="Режим СанПиН"></button>
         </div>
-        <div class="stepper">
-          <button data-step-tables="-1" aria-label="Уменьшить">−</button>
-          <span>${cfg.canteen_tables}</span>
-          <button data-step-tables="1" aria-label="Увеличить">+</button>
+        <div class="simple-row">
+          <div>
+            <div style="font-weight:600">Столы в столовой</div>
+            <div class="tch-subj">Макс. классов на перемену</div>
+          </div>
+          <div class="stepper">
+            <button data-step-tables="-1" aria-label="Уменьшить">−</button>
+            <span>${cfg.canteen_tables}</span>
+            <button data-step-tables="1" aria-label="Увеличить">+</button>
+          </div>
+        </div>
+        <div class="simple-row">
+          <div>
+            <div style="font-weight:600">Сохранить дни текущей сетки</div>
+            <div class="tch-subj">Меняются слоты внутри дня и кабинеты, дни уроков сохраняются</div>
+          </div>
+          <button class="ios-switch${S.preserveDays ? ' on' : ''}" data-action="togglePreserveDays" aria-label="Сохранить дни"></button>
         </div>
       </div>
+      <button class="btn" style="width:100%;justify-content:center;padding:12px" data-action="generateYear" ${S.solvingNow ? 'disabled' : ''}>
+        ${S.solvingNow ? '⏳ Пересчёт расписания…' : '🚀 Пересчитать годовую сетку'}
+      </button>`;
+  }
+
+  const addKind = S.yearTab === 'classes' ? 'class' : (S.yearTab === 'rooms' ? 'room' : (S.yearTab === 'teachers' ? 'teacher' : 'cur'));
+  return statsHtml + yTabs + `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+      <div class="search-wrap" style="flex:1;margin-bottom:0">
+        ${SEARCH_SVG}
+        <input id="yearSearch" class="search" type="search" placeholder="Поиск по справочнику..." value="${E(S.yearQuery)}" />
+      </div>
+      <button class="btn" data-year-new="${addKind}">+ Добавить</button>
     </div>
-    <div class="empty" style="padding:14px 16px;text-align:left;font-size:13px">
-      Пересчёт недельной сетки и выгрузка Excel доступны в главном меню чата («Сгенерировать сетку», «Данные (Excel)»).
-    </div>
+    ${buildYearEditorFormHtml()}
+    <div id="yearList">${buildYearListHtml()}</div>
   `;
 }
 
 const TAB_TITLES = {
   sched: 'Расписание',
   bells: 'Звонки',
-  subs: 'Замены',
-  admin: 'Панель',
+  subs: 'День',
+  admin: 'Учебный год',
 };
 
 const EXCEL_URL = '/api/export/school.xlsx';
@@ -2014,8 +2495,85 @@ appEl.addEventListener('change', async ev => {
   } else if (t.id === 'subDateSelect') {
     haptic();
     S.selectedDate = t.value;
+    S.selectedDaySlots = [];
+    S.selectedDayClasses = [];
+    S.dayCandidates = null;
+    S.selectedCandidate = null;
+    S.swapSlots = [];
     await loadSubs();
     render();
+  } else if (t.id === 'swapClassSelect') {
+    haptic();
+    S.swapClass = t.value;
+    S.swapSlots = [];
+    render();
+  }
+});
+
+appEl.addEventListener('submit', async ev => {
+  const form = ev.target;
+  if (form.id !== 'yearEditForm') return;
+  ev.preventDefault();
+  const fd = new FormData(form);
+  const kind = form.dataset.kind;
+  try {
+    if (kind === 'class') {
+      await api('/api/admin/year/class', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'upsert', name: fd.get('name'), student_count: Number(fd.get('student_count') || 25) }),
+      });
+    } else if (kind === 'room') {
+      await api('/api/admin/year/room', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'upsert',
+          number: fd.get('number'),
+          floor: Number(fd.get('floor') || 1),
+          room_type: fd.get('room_type'),
+          capacity: Number(fd.get('capacity') || 1),
+          description: fd.get('description'),
+        }),
+      });
+    } else if (kind === 'teacher') {
+      await api('/api/admin/year/teacher', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'upsert',
+          name: fd.get('name'),
+          old_name: form.dataset.oldName || '',
+          subjects: fd.get('subjects'),
+          home_room: fd.get('home_room'),
+          homeroom_class: fd.get('homeroom_class'),
+          max_hours_per_day: Number(fd.get('max_hours_per_day') || 7),
+          max_hours_per_week: fd.get('max_hours_per_week'),
+          preferred_day_off: fd.get('preferred_day_off'),
+        }),
+      });
+    } else if (kind === 'cur') {
+      await api('/api/admin/year/curriculum', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'upsert',
+          id: form.dataset.id ? Number(form.dataset.id) : null,
+          class_name: fd.get('class_name'),
+          subject: fd.get('subject'),
+          hours_per_week: Number(fd.get('hours_per_week') || 1),
+          teacher_1: fd.get('teacher_1'),
+          required_room_1: fd.get('required_room_1'),
+          teacher_2: fd.get('teacher_2'),
+          required_room_2: fd.get('required_room_2'),
+          is_split: fd.get('is_split') === '1',
+          is_paired: fd.get('is_paired') === '1',
+        }),
+      });
+    }
+    S.yearEditObj = null;
+    await loadYear();
+    await loadBootstrap();
+    toast('Сохранено');
+    render();
+  } catch (e) {
+    toast(e.message);
   }
 });
 
@@ -2045,6 +2603,10 @@ appEl.addEventListener('input', async ev => {
     S.absentQuery = t.value;
     const el = document.getElementById('absentPickerList');
     if (el) el.innerHTML = buildAbsentPickerHtml();
+  } else if (t.id === 'yearSearch') {
+    S.yearQuery = t.value;
+    const el = document.getElementById('yearList');
+    if (el) el.innerHTML = buildYearListHtml();
   }
 });
 
@@ -2061,7 +2623,7 @@ appEl.addEventListener('click', async ev => {
     return;
   }
 
-  const btn = target.closest('[data-set-mode],[data-pick-teacher],[data-pick-day],[data-expand-row],[data-jump-teacher],[data-jump-room],[data-jump-class],[data-school-shift],[data-school-day],[data-toggle-teachers],[data-pick-cell],[data-bells-tab],[data-canteen-shift],[data-subs-shift],[data-toggle-absent],[data-action],[data-step-tables]');
+  const btn = target.closest('[data-set-mode],[data-pick-teacher],[data-pick-day],[data-expand-row],[data-jump-teacher],[data-jump-room],[data-jump-class],[data-school-shift],[data-school-day],[data-toggle-teachers],[data-pick-cell],[data-bells-tab],[data-canteen-shift],[data-subs-shift],[data-toggle-absent],[data-pick-manual-teacher],[data-day-sub-tab],[data-day-pick-mode],[data-toggle-day-class],[data-toggle-day-slot],[data-select-cand],[data-swap-slot],[data-year-tab],[data-year-new],[data-year-edit],[data-year-del],[data-action],[data-step-tables]');
   if (!btn) return;
   const ds = btn.dataset;
 
@@ -2190,8 +2752,236 @@ appEl.addEventListener('click', async ev => {
         method: 'POST',
         body: JSON.stringify({ date_str: S.selectedDate, teacher_name: ds.toggleAbsent }),
       });
+      S.selectedDaySlots = [];
+      S.dayCandidates = null;
+      S.selectedCandidate = null;
       await loadSubs();
       render();
+    } else if (ds.pickManualTeacher) {
+      haptic();
+      S.manualTeacher = S.manualTeacher === ds.pickManualTeacher ? '' : ds.pickManualTeacher;
+      S.selectedDaySlots = [];
+      S.dayCandidates = null;
+      S.selectedCandidate = null;
+      render();
+    } else if (ds.daySubTab) {
+      haptic();
+      S.daySubTab = ds.daySubTab;
+      render();
+    } else if (ds.dayPickMode) {
+      haptic();
+      S.dayPickMode = ds.dayPickMode;
+      S.selectedDaySlots = [];
+      S.dayCandidates = null;
+      S.selectedCandidate = null;
+      render();
+    } else if (ds.toggleDayClass) {
+      haptic();
+      const cn = ds.toggleDayClass;
+      const idx = S.selectedDayClasses.indexOf(cn);
+      if (idx >= 0) S.selectedDayClasses.splice(idx, 1);
+      else S.selectedDayClasses.push(cn);
+      render();
+    } else if (ds.toggleDaySlot) {
+      haptic();
+      const cn = ds.toggleDaySlot;
+      const gs = parseInt(ds.gslot, 10);
+      const grp = parseInt(ds.grp || '0', 10);
+      const pos = S.selectedDaySlots.findIndex(x => x.class_name === cn && x.global_slot === gs);
+      if (pos >= 0) S.selectedDaySlots.splice(pos, 1);
+      else S.selectedDaySlots.push({ class_name: cn, global_slot: gs, group: grp || null });
+      S.dayCandidates = null;
+      S.selectedCandidate = null;
+      render();
+    } else if (ds.action === 'selectAllDaySlots') {
+      haptic();
+      const dayLessons = (S.dayData && S.dayData.lessons) || [];
+      const absSet = new Set((S.subsData && S.subsData.absent_teachers) || []);
+      const activeT = S.dayPickMode === 'absent' ? absSet : (S.manualTeacher ? new Set([S.manualTeacher]) : new Set());
+      const targets = activeT.size
+        ? dayLessons.filter(l => activeT.has(l.teacher_1) || (l.is_split && activeT.has(l.teacher_2)))
+        : [];
+      S.selectedDaySlots = targets.map(l => ({
+        class_name: l.class_name,
+        global_slot: l.global_slot,
+        group: l.is_split && activeT.has(l.teacher_2) && !activeT.has(l.teacher_1) ? 2 : (l.is_split && activeT.has(l.teacher_1) ? 1 : null),
+      }));
+      render();
+    } else if (ds.action === 'findCandidates') {
+      haptic();
+      if (!S.selectedDaySlots.length) { toast('Выберите хотя бы один урок'); return; }
+      S.dayCandidates = await api('/api/admin/day/candidates', {
+        method: 'POST',
+        body: JSON.stringify({ date_str: S.selectedDate, slots: S.selectedDaySlots }),
+      });
+      S.selectedCandidate = null;
+      render();
+    } else if (ds.selectCand) {
+      haptic();
+      S.selectedCandidate = S.selectedCandidate === ds.selectCand ? null : ds.selectCand;
+      render();
+    } else if (ds.action === 'confirmReplace') {
+      haptic();
+      if (!S.selectedCandidate || !S.selectedDaySlots.length) return;
+      const slotsToApply = (S.dayCandidates && S.dayCandidates.partial_lessons || [])
+        .find(c => c.teacher_name === S.selectedCandidate)?.available_global_slots;
+      const filteredSlots = slotsToApply
+        ? S.selectedDaySlots.filter(s => slotsToApply.includes(s.global_slot))
+        : S.selectedDaySlots;
+      const res = await api('/api/admin/day/replace', {
+        method: 'POST',
+        body: JSON.stringify({
+          date_str: S.selectedDate,
+          teacher_name: S.selectedCandidate,
+          slots: filteredSlots,
+          reason: S.dayPickMode === 'manual' ? 'Ручная замена' : 'Замена (болезнь)',
+        }),
+      });
+      toast(`Заменено уроков: ${res.applied}`);
+      S.selectedDaySlots = [];
+      S.dayCandidates = null;
+      S.selectedCandidate = null;
+      await loadSubs();
+      render();
+    } else if (ds.action === 'noReplacement') {
+      haptic();
+      const absTeachers = S.dayPickMode === 'manual' && S.manualTeacher ? [S.manualTeacher] : [];
+      const res = await api('/api/admin/day/no-replacement', {
+        method: 'POST',
+        body: JSON.stringify({
+          date_str: S.selectedDate,
+          class_names: S.selectedDayClasses,
+          absent_teachers: absTeachers,
+          slots: S.selectedDaySlots,
+        }),
+      });
+      toast(`Применено без замены: ${res.applied}`);
+      S.selectedDayClasses = [];
+      S.selectedDaySlots = [];
+      S.dayCandidates = null;
+      await loadSubs();
+      render();
+    } else if (ds.swapSlot !== undefined) {
+      haptic();
+      const gs = parseInt(ds.swapSlot, 10);
+      const pos = S.swapSlots.indexOf(gs);
+      if (pos >= 0) S.swapSlots.splice(pos, 1);
+      else {
+        if (S.swapSlots.length >= 2) S.swapSlots.shift();
+        S.swapSlots.push(gs);
+      }
+      render();
+    } else if (ds.action === 'doSwap') {
+      haptic();
+      if (S.swapSlots.length !== 2) return;
+      const res = await api('/api/admin/day/swap', {
+        method: 'POST',
+        body: JSON.stringify({
+          date_str: S.selectedDate,
+          class_name: S.swapClass,
+          slot_a: S.swapSlots[0],
+          slot_b: S.swapSlots[1],
+        }),
+      });
+      toast((res.messages && res.messages[0]) || 'Уроки поменяны местами');
+      S.swapSlots = [];
+      await loadSubs();
+      render();
+    } else if (ds.action === 'broadcastSubs') {
+      haptic();
+      const res = await api('/api/admin/day/broadcast', {
+        method: 'POST',
+        body: JSON.stringify({ date_str: S.selectedDate }),
+      });
+      toast(`📢 Разослано: ${res.sent} польз.`);
+    } else if (ds.yearTab) {
+      haptic();
+      S.yearTab = ds.yearTab;
+      S.yearEditObj = null;
+      if (!S.yearData) await loadYear();
+      render();
+    } else if (ds.yearNew) {
+      haptic();
+      S.yearEditObj = { kind: ds.yearNew, isNew: true, data: null };
+      render();
+    } else if (ds.yearEdit) {
+      haptic();
+      const [kind, rawKey] = ds.yearEdit.split(':');
+      const key = ds.yearEdit.slice(kind.length + 1);
+      let obj = null;
+      if (kind === 'class') obj = S.yearData.classes.find(x => x.name === key);
+      else if (kind === 'room') obj = S.yearData.rooms.find(x => x.number === key);
+      else if (kind === 'teacher') obj = S.yearData.teachers.find(x => x.name === key);
+      else if (kind === 'cur') obj = S.yearData.curriculum.find(x => String(x.id) === key);
+      if (obj) {
+        S.yearEditObj = { kind, isNew: false, data: obj };
+        render();
+      }
+    } else if (ds.yearDel) {
+      haptic();
+      const kind = ds.yearDel.split(':')[0];
+      const key = ds.yearDel.slice(kind.length + 1);
+      if (kind === 'class') await api('/api/admin/year/class', { method: 'POST', body: JSON.stringify({ action: 'delete', name: key }) });
+      else if (kind === 'room') await api('/api/admin/year/room', { method: 'POST', body: JSON.stringify({ action: 'delete', number: key }) });
+      else if (kind === 'teacher') await api('/api/admin/year/teacher', { method: 'POST', body: JSON.stringify({ action: 'delete', name: key }) });
+      else if (kind === 'cur') await api('/api/admin/year/curriculum', { method: 'POST', body: JSON.stringify({ action: 'delete', id: Number(key) }) });
+      await loadYear();
+      await loadBootstrap();
+      toast('Удалено');
+      render();
+    } else if (ds.action === 'cancelYearEdit') {
+      haptic();
+      S.yearEditObj = null;
+      render();
+    } else if (ds.action === 'previewYearExcel') {
+      haptic();
+      const inp = document.getElementById('yearExcelFile');
+      if (!inp || !inp.files || !inp.files[0]) { toast('Выберите .xlsx файл'); return; }
+      const file = inp.files[0];
+      const b64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      S.yearPreview = await api('/api/admin/year/excel/preview', {
+        method: 'POST',
+        body: JSON.stringify({ filename: file.name, data_base64: b64 }),
+      });
+      render();
+    } else if (ds.action === 'saveYearExcel') {
+      haptic();
+      if (!S.yearPreview || !S.yearPreview.preview_id) return;
+      await api('/api/admin/year/excel/save', {
+        method: 'POST',
+        body: JSON.stringify({ preview_id: S.yearPreview.preview_id }),
+      });
+      S.yearPreview = null;
+      await loadYear();
+      await loadBootstrap();
+      toast('✅ Данные сохранены в базу');
+      render();
+    } else if (ds.action === 'togglePreserveDays') {
+      haptic();
+      S.preserveDays = !S.preserveDays;
+      render();
+    } else if (ds.action === 'generateYear') {
+      haptic();
+      S.solvingNow = true;
+      render();
+      try {
+        const res = await api('/api/admin/year/generate', {
+          method: 'POST',
+          body: JSON.stringify({ preserve_days: S.preserveDays }),
+        });
+        await loadYear();
+        await loadBootstrap();
+        const m = res.metrics;
+        toast(m ? `✅ Готово (${m.total_lessons} ур., ${m.solve_time_sec}с)` : '✅ Сетка пересчитана');
+      } finally {
+        S.solvingNow = false;
+        render();
+      }
     } else if (ds.action === 'exportExcel') {
       haptic();
       await exportExcelSafe();
@@ -2257,7 +3047,7 @@ document.querySelectorAll('#nav button').forEach(btn => {
       if (S.tab === 'sched') await loadCurrentSchedule();
       else if (S.tab === 'bells') await loadBells();
       else if (S.tab === 'subs') await loadSubs();
-      else await loadBootstrap();
+      else { await loadBootstrap(); await loadYear(); }
       render();
     } catch (e) {
       toast(e.message);
@@ -2272,7 +3062,10 @@ if (tg && tg.BackButton) {
 (async function init() {
   try {
     await loadBootstrap();
-    await loadCurrentSchedule();
+    if (S.tab === 'sched') await loadCurrentSchedule();
+    else if (S.tab === 'bells') await loadBells();
+    else if (S.tab === 'subs') await loadSubs();
+    else await loadYear();
     render();
   } catch (e) {
     appEl.innerHTML = `<div class="empty">Ошибка загрузки: ${E(e.message)}</div>`;

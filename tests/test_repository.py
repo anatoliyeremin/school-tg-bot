@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import aiosqlite
 import pytest
 
-from src.bot.app import create_dispatcher
+from src.bot.app import create_dispatcher, run_polling_with_retry
 from src.config import Config
 from src.data.school_seed import build_seed_data
 from src.db.repository import SchoolRepository
-from src.domain.models import BotUser, DailyOverride, ShortenedDayConfig, SolverSettings
+from src.domain.models import BotUser, CurriculumItem, DailyOverride, Room, SchoolClass, ShortenedDayConfig, SolverSettings, Teacher
 from src.services.schedule_view import get_effective_day_schedule
 from src.solver.scheduler import solve_schedule
 
@@ -66,3 +67,54 @@ async def test_repository_persistence_and_bot_smoke(tmp_path) -> None:
     # Smoke-test Dispatcher creation
     dp = create_dispatcher(repo, Config(bot_token="123:test", db_path=db_path))
     assert len(dp.sub_routers) == 6
+
+
+@pytest.mark.asyncio
+async def test_sqlite_migration_crud_and_retry_polling(tmp_path) -> None:
+    db_path = tmp_path / "legacy.db"
+    # Simulate an older DB schema without max_hours_per_week / homeroom_class / required_room_1..2 / cancelled_group
+    async with aiosqlite.connect(db_path) as db:
+        await db.executescript(
+            """
+            CREATE TABLE teachers (name TEXT PRIMARY KEY, subjects TEXT DEFAULT '[]', home_room TEXT,
+              max_hours_per_day INTEGER DEFAULT 7, preferred_day_off INTEGER,
+              preferred_light_days TEXT DEFAULT '[]', unavailable_days TEXT DEFAULT '[]', preferred_shift INTEGER);
+            CREATE TABLE curriculum (id INTEGER PRIMARY KEY AUTOINCREMENT, class_name TEXT, subject TEXT,
+              hours_per_week INTEGER, teacher_1 TEXT, is_split INTEGER DEFAULT 0, teacher_2 TEXT,
+              subject_2 TEXT, is_paired INTEGER DEFAULT 0, max_per_day INTEGER DEFAULT 2, fixed_day INTEGER, fixed_slot INTEGER);
+            CREATE TABLE daily_overrides (id INTEGER PRIMARY KEY AUTOINCREMENT, date_str TEXT, class_name TEXT,
+              day INTEGER, global_slot INTEGER, action TEXT, subject TEXT, subject_2 TEXT, is_split INTEGER DEFAULT 0,
+              new_teacher_1 TEXT, new_teacher_2 TEXT, new_room_1 TEXT, new_room_2 TEXT, original_slot INTEGER, reason TEXT DEFAULT '');
+            """
+        )
+        await db.commit()
+
+    repo = SchoolRepository(db_path)
+    await repo.init_db()
+
+    # Verify CRUD operations with new fields
+    await repo.upsert_class(SchoolClass(name="5А", student_count=24))
+    await repo.upsert_room(Room(number="203", floor=2, room_type="general"))
+    await repo.upsert_teacher(Teacher(name="Иванова", subjects=["Рус.яз."], max_hours_per_week=20, homeroom_class="5А"))
+    cid = await repo.upsert_curriculum_item(CurriculumItem(class_name="5А", subject="Рус.яз.", hours_per_week=5, teacher_1="Иванова", required_room_1="203"))
+    assert cid > 0
+    assert (await repo.get_teacher("Иванова")).homeroom_class == "5А"
+    assert (await repo.get_curriculum())[0].required_room_1 == "203"
+
+    # Verify run_polling_with_retry recovers from transient network failure
+    class _FlakyDP:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def start_polling(self, bot) -> None:
+            self.calls += 1
+            if self.calls == 1:
+                raise OSError("temporary disconnect")
+
+    class _DummyBot:
+        async def set_chat_menu_button(self, **kwargs) -> None:
+            return None
+
+    dp = _FlakyDP()
+    await run_polling_with_retry(dp, _DummyBot(), webapp_url=None, retry_delays=(0.01,))
+    assert dp.calls == 2

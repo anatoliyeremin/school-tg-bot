@@ -66,6 +66,42 @@ def apply_overrides_and_shortened(
     for ov in overrides:
         key = (ov.class_name, ov.global_slot)
         if ov.action in ("cancel", "move_out"):
+            if ov.action == "cancel" and ov.cancelled_group in (1, 2):
+                existing = grid.get(key)
+                if existing and existing.is_split and existing.teacher_2:
+                    if ov.cancelled_group == 1:
+                        grid[key] = ScheduledLesson(
+                            day=existing.day,
+                            global_slot=existing.global_slot,
+                            class_name=existing.class_name,
+                            subject=existing.subject_2 or existing.subject,
+                            teacher_1=existing.teacher_2,
+                            room_1=existing.room_2 or existing.room_1,
+                            is_split=False,
+                            subject_2=None,
+                            teacher_2=None,
+                            room_2=None,
+                            curriculum_id=existing.curriculum_id,
+                            is_substituted=True,
+                            substitution_note=ov.reason or "1 гр. отменена (2 гр. учится)",
+                        )
+                    else:
+                        grid[key] = ScheduledLesson(
+                            day=existing.day,
+                            global_slot=existing.global_slot,
+                            class_name=existing.class_name,
+                            subject=existing.subject,
+                            teacher_1=existing.teacher_1,
+                            room_1=existing.room_1,
+                            is_split=False,
+                            subject_2=None,
+                            teacher_2=None,
+                            room_2=None,
+                            curriculum_id=existing.curriculum_id,
+                            is_substituted=True,
+                            substitution_note=ov.reason or "2 гр. отменена (1 гр. учится)",
+                        )
+                    continue
             grid.pop(key, None)
         elif ov.action in ("replace", "move_in"):
             existing = grid.get(key)
@@ -410,10 +446,11 @@ def format_room_day(room_number: str, day: int, lessons: list[ScheduledLesson], 
 def format_canteen_text(assignments: list[CanteenAssignment]) -> str:
     if not assignments:
         return "<blockquote>🍽 График столовой еще не сформирован. Сначала сгенерируйте расписание.</blockquote>"
-    blocks = ["🍽 <b>График питания в столовой</b>\n<i>От младших классов к старшим, на 2–4 переменах</i>"]
+    blocks = ["🍽 <b>График питания в столовой</b>\n<i>От младших к старшим (1 см.: 2–4 пер., 2 см.: 1–3 пер.)</i>"]
     for shift in (1, 2):
         rows = [f"<b>{shift}-я смена</b>"]
-        for brk in (2, 3, 4):
+        breaks = (2, 3, 4) if shift == 1 else (1, 2, 3)
+        for brk in breaks:
             items = [a for a in assignments if a.shift == shift and a.break_number == brk]
             if items:
                 cls_list = ", ".join(f"<code>{_esc(a.class_name)}</code> (ст.{a.table_number})" for a in items)
@@ -455,7 +492,7 @@ def format_bells_text(day: int = 1, shortened: ShortenedDayConfig | None = None)
     for s in sorted(bells.values(), key=lambda b: b.global_slot):
         if s.shift2_lesson is not None:
             lbl = "0 ур." if s.shift2_lesson == 0 else f"{s.shift2_lesson} ур."
-            mark = " 🍽" if s.shift2_lesson in (2, 3, 4) else ""
+            mark = " 🍽" if s.shift2_lesson in (1, 2, 3) else ""
             note = f"  ({s.note})" if s.note else ""
             s2_lines.append(f"{lbl} │ {s.time_range}{mark}{note}")
 
@@ -487,7 +524,8 @@ def format_substitutions_text(date_str: str, overrides: list[DailyOverride], abs
             subj = _esc(ov.subject or "Урок")
             reason = _esc(ov.reason)
             if ov.action == "cancel":
-                rows.append(f"❌ <b>{local_slot} ур.</b> — <s>{subj}</s> <i>(отменён: {reason})</i>")
+                grp_lbl = f" ({ov.cancelled_group} гр.)" if ov.cancelled_group in (1, 2) else ""
+                rows.append(f"❌ <b>{local_slot} ур.{grp_lbl}</b> — <s>{subj}</s> <i>(отменён: {reason})</i>")
             elif ov.action == "move_out":
                 rows.append(f"↕️ <b>{local_slot} ур.</b> — <s>{subj}</s> <i>(перенесён: {reason})</i>")
             elif ov.action == "move_in":

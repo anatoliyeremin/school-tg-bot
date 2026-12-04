@@ -17,11 +17,12 @@ def build_canteen_schedule(
     tables_count: int = DEFAULT_CANTEEN_TABLES,
 ) -> tuple[list[CanteenAssignment], list[str]]:
     """
-    Pack classes into canteen breaks 2, 3, 4 per shift, strictly ordered from
-    younger grades to older grades (e.g. Shift 1: 5 -> 9 -> 10 -> 11; Shift 2: 6 -> 7 -> 8).
+    Pack classes into canteen breaks per shift, strictly ordered from younger grades
+    to older grades:
+      - Shift 1 (5, 9, 10, 11): breaks 2, 3, 4
+      - Shift 2 (6, 7, 8): breaks 1, 2, 3
     Each break fits at most `tables_count` classes (default 8 tables).
     """
-    breaks = (2, 3, 4)
     assignments: list[CanteenAssignment] = []
     warnings: list[str] = []
 
@@ -29,12 +30,13 @@ def build_canteen_schedule(
         tables_count = DEFAULT_CANTEEN_TABLES
 
     for shift in (1, 2):
+        breaks = (2, 3, 4) if shift == 1 else (1, 2, 3)
         shift_classes = sorted([c for c in classes if c.shift == shift], key=_class_sort_key)
         capacity = len(breaks) * tables_count
         if len(shift_classes) > capacity:
             warnings.append(
                 f"В {shift}-й смене {len(shift_classes)} классов, а за 3 перемены при {tables_count} столах "
-                f"умещается {capacity}. Лишние классы распределены вторым потоком на 4-й перемене."
+                f"умещается {capacity}. Лишние классы распределены вторым потоком на {breaks[-1]}-й перемене."
             )
 
         for idx, cls in enumerate(shift_classes):

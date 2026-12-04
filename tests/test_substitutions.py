@@ -7,7 +7,10 @@ from src.services.substitutions import (
     build_cancel_override,
     compact_class_day,
     find_affected_lessons,
+    leave_classes_without_replacement,
+    rank_candidates_for_lessons,
     rank_substitute_candidates,
+    validate_and_build_swap,
 )
 
 
@@ -77,3 +80,57 @@ def test_auto_resolve_and_shortened_day_overlay() -> None:
     assert bells[4].time_range == "10:00–10:30"
     # Master unchanged
     assert len(master) == 6
+
+
+def test_grouped_candidates_partial_subgroup_and_swap() -> None:
+    rooms = [
+        Room(number="115", room_type="foreign_lang"),
+        Room(number="117", room_type="foreign_lang"),
+        Room(number="203", room_type="general"),
+        Room(number="204", room_type="general"),
+    ]
+    teachers = [
+        Teacher(name="Больной_Англ", subjects=["Ин.яз."], home_room="115"),
+        Teacher(name="Мария_Англ", subjects=["Ин.яз."], home_room="117", max_hours_per_day=1),
+        Teacher(name="Олег_Рус", subjects=["Рус.яз."], home_room="203", max_hours_per_day=6),
+    ]
+    day_lessons = [
+        # Slot 1: split English (Больной_Англ + Мария_Англ busy here -> so Мария cannot take slot 1!)
+        ScheduledLesson(
+            day=0, global_slot=1, class_name="5А", subject="Ин.яз.",
+            teacher_1="Больной_Англ", room_1="115",
+            is_split=True, subject_2="Ин.яз.", teacher_2="Мария_Англ", room_2="117",
+        ),
+        # Slot 2: Больной_Англ teaches 5Б alone
+        ScheduledLesson(day=0, global_slot=2, class_name="5Б", subject="Ин.яз.", teacher_1="Больной_Англ", room_1="115"),
+        # Slot 3: Олег_Рус teaches 5А Рус.яз. (so he is free at slots 1 and 2!)
+        ScheduledLesson(day=0, global_slot=3, class_name="5А", subject="Рус.яз.", teacher_1="Олег_Рус", room_1="203"),
+    ]
+
+    targets = [day_lessons[0], day_lessons[1]]
+    all_cands, part_cands = rank_candidates_for_lessons(targets, day_lessons, teachers, rooms, {"Больной_Англ"})
+    # Олег_Рус is free at both slots 1 and 2 -> in all_cands with non-blocking profile warning!
+    assert [c.teacher_name for c in all_cands] == ["Олег_Рус"]
+    assert "непрофильный предмет" in all_cands[0].warnings
+    # Мария_Англ is busy at slot 1 -> in partial_cands for slot 2 ONLY, with limit warning (1 + 1 > 1)!
+    assert [c.teacher_name for c in part_cands] == ["Мария_Англ"]
+    assert part_cands[0].available_local_slots == [2]
+    assert part_cands[0].exceeds_daily_limit is True
+
+    # Leave 5А without replacement: slot 1 is split and only Больной_Англ is absent -> 2nd group (Мария_Англ) stays!
+    no_rep_ovs, _ = leave_classes_without_replacement("2026-12-07", {"5А"}, {"Больной_Англ"}, day_lessons, rooms)
+    eff_no_rep, _ = apply_overrides_and_shortened(day_lessons, no_rep_ovs, None, {"5А": SchoolClass(name="5А")})
+    les_5a_s1 = next(l for l in eff_no_rep if l.class_name == "5А" and l.global_slot == 1)
+    assert les_5a_s1.is_split is False
+    assert les_5a_s1.teacher_1 == "Мария_Англ"
+
+    # Swap slots 1 and 3 for 5А -> conflict because Мария_Англ has slot 1 (fine at 3) and Олег_Рус is busy? No, both free!
+    ok_swap, swap_ovs, _ = validate_and_build_swap("2026-12-07", "5А", 1, 3, day_lessons, rooms)
+    assert ok_swap is True and len(swap_ovs) == 2
+
+    # Conflict test: add Олег_Рус teaching 5В at slot 1 -> swapping 5А slot 1 <-> slot 3 must fail!
+    conflict_lessons = day_lessons + [
+        ScheduledLesson(day=0, global_slot=1, class_name="5В", subject="Рус.яз.", teacher_1="Олег_Рус", room_1="204"),
+    ]
+    ok_bad, _, msgs = validate_and_build_swap("2026-12-07", "5А", 1, 3, conflict_lessons, rooms)
+    assert ok_bad is False and any("Олег_Рус" in m for m in msgs)

@@ -46,15 +46,18 @@ def validate_school_data(
     teacher_map = {t.name: t for t in teachers}
     room_map = {r.number: r for r in rooms}
 
-    # Warn on unknown home rooms
+    # Warn on unknown home rooms or unknown homeroom_class
     for t in teachers:
         if t.home_room and t.home_room not in room_map:
             report.warnings.append(f"У учителя {t.name} указан закрепленный кабинет '{t.home_room}', которого нет в фонде кабинетов.")
+        if t.homeroom_class and t.homeroom_class not in class_map:
+            report.warnings.append(f"У учителя {t.name} указано классное руководство '{t.homeroom_class}', которого нет в списке классов.")
 
     class_hours: dict[str, int] = defaultdict(int)
     teacher_hours: dict[str, int] = defaultdict(int)
     spec_demand_by_shift: dict[tuple[int, str], int] = defaultdict(int)
     fixed_teacher_slots: dict[tuple[str, int, int], list[str]] = defaultdict(list)
+    fixed_room_slots: dict[tuple[str, int, int], int] = defaultdict(int)
 
     for idx, item in enumerate(curriculum, start=1):
         if item.class_name not in class_map:
@@ -108,6 +111,30 @@ def validate_school_data(
             fixed_teacher_slots[(item.teacher_1, item.fixed_day, item.fixed_slot)].append(item.class_name)
             if item.is_split and item.teacher_2:
                 fixed_teacher_slots[(item.teacher_2, item.fixed_day, item.fixed_slot)].append(item.class_name)
+            if item.required_room_1:
+                fixed_room_slots[(item.required_room_1, item.fixed_day, item.fixed_slot)] += 1
+            if item.is_split and item.required_room_2:
+                fixed_room_slots[(item.required_room_2, item.fixed_day, item.fixed_slot)] += 1
+
+        req_type = get_required_room_type(item.subject)
+        for req_room_num, grp_lbl in ((item.required_room_1, "1"), (item.required_room_2 if item.is_split else None, "2")):
+            if not req_room_num:
+                continue
+            if req_room_num not in room_map:
+                report.errors.append(
+                    f"Строка {idx} ({item.class_name} {item.subject}): обязательный кабинет (гр. {grp_lbl}) '{req_room_num}' не найден в справочнике."
+                )
+            elif is_hard_specialized_room_type(req_type) and not room_map[req_room_num].supports_type(req_type):
+                report.errors.append(
+                    f"Строка {idx} ({item.class_name} {item.subject}): обязательный кабинет '{req_room_num}' не соответствует профилю предмета."
+                )
+
+        if item.is_split and item.required_room_1 and item.required_room_2 and item.required_room_1 == item.required_room_2:
+            rm_obj = room_map.get(item.required_room_1)
+            if rm_obj and rm_obj.capacity < 2:
+                report.errors.append(
+                    f"Строка {idx} ({item.class_name} {item.subject}): обеим подгруппам указан один и тот же кабинет '{item.required_room_1}' (вместимость {rm_obj.capacity})."
+                )
 
         req_type = get_required_room_type(item.subject)
         if is_hard_specialized_room_type(req_type):
@@ -127,17 +154,26 @@ def validate_school_data(
     for t in teachers:
         active_days = 5 - len(t.unavailable_days)
         max_cap = active_days * min(t.max_hours_per_day, 13)
+        if t.max_hours_per_week is not None:
+            max_cap = min(max_cap, t.max_hours_per_week)
         if teacher_hours[t.name] > max_cap:
             report.errors.append(
-                f"Учитель {t.name}: нагрузка {teacher_hours[t.name]} ч/нед превышает доступную ({max_cap} ч)."
+                f"Учитель {t.name}: нагрузка {teacher_hours[t.name]} ч/нед превышает лимит ({max_cap} ч)."
             )
 
-    # Fixed slot teacher conflict check
+    # Fixed slot teacher & room conflict check
     for (t_name, f_day, f_slot), cls_list in fixed_teacher_slots.items():
         if len(cls_list) > 1:
             report.errors.append(
                 f"Учитель {t_name} поставлен в фиксированный слот (день {f_day}, слот {f_slot}) сразу для нескольких классов: "
                 f"{', '.join(cls_list)}."
+            )
+    for (r_num, f_day, f_slot), cnt in fixed_room_slots.items():
+        rm_obj = room_map.get(r_num)
+        if rm_obj and cnt > rm_obj.capacity:
+            report.errors.append(
+                f"Обязательный кабинет {r_num} перегружен в фиксированном слоте (день {f_day}, слот {f_slot}): "
+                f"{cnt} > вместимости {rm_obj.capacity}."
             )
 
     # Specialized room pool capacity check
