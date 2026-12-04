@@ -6,11 +6,20 @@ import json
 from urllib.parse import quote
 
 import pytest
+from aiogram.types import BufferedInputFile
 from aiohttp import web
 from aiohttp.base_protocol import BaseProtocol
 from aiohttp.streams import StreamReader
 from aiohttp.test_utils import make_mocked_request
 from openpyxl import load_workbook
+
+
+class _FakeBot:
+    def __init__(self) -> None:
+        self.sent_docs: list[tuple[int, BufferedInputFile, str | None]] = []
+
+    async def send_document(self, chat_id: int, document: BufferedInputFile, caption: str | None = None, **kwargs):
+        self.sent_docs.append((chat_id, document, caption))
 
 from src.config import Config
 from src.data.school_seed import build_seed_data
@@ -70,7 +79,8 @@ async def test_webapp_endpoints_and_admin_auth(tmp_path) -> None:
     await repo.upsert_user(BotUser(user_id=111, role="student", class_name="5А", is_admin=False))
 
     cfg = Config(bot_token=token, admin_ids={999}, db_path=db_path)
-    app = create_webapp(repo, cfg)
+    fake_bot = _FakeBot()
+    app = create_webapp(repo, cfg, bot=fake_bot)
 
     admin_hdr = {"X-Telegram-Init-Data": build_test_init_data({"id": 999, "first_name": "Admin"}, token)}
     student_hdr = {"X-Telegram-Init-Data": build_test_init_data({"id": 111, "first_name": "Student"}, token)}
@@ -88,6 +98,10 @@ async def test_webapp_endpoints_and_admin_auth(tmp_path) -> None:
     assert 'id="schoolGradeSelect"' in r_idx.text
     assert "Вся школа" in r_idx.text
     assert "/api/export/school.xlsx" in r_idx.text
+    assert "day-sep-label" in r_idx.text
+    assert "BackButton" in r_idx.text
+    assert "exportExcel" in r_idx.text
+    assert "/api/export/school-to-chat" in r_idx.text
 
     r_boot = await _dispatch(app, "GET", "/api/bootstrap", headers=admin_hdr)
     assert r_boot.status == 200
@@ -125,6 +139,18 @@ async def test_webapp_endpoints_and_admin_auth(tmp_path) -> None:
     wb_exp = load_workbook(io.BytesIO(r_xlsx.body))
     assert "1 смена" in wb_exp.sheetnames
     assert "По параллелям" in wb_exp.sheetnames
+
+    r_chat_unauth = await _dispatch(app, "POST", "/api/export/school-to-chat", json_body={})
+    assert r_chat_unauth.status == 401
+
+    r_chat_ok = await _dispatch(app, "POST", "/api/export/school-to-chat", headers=student_hdr, json_body={})
+    assert r_chat_ok.status == 200
+    assert json.loads(r_chat_ok.text)["ok"] is True
+    assert len(fake_bot.sent_docs) == 1
+    chat_id, doc_file, _ = fake_bot.sent_docs[0]
+    assert chat_id == 111
+    wb_chat = load_workbook(io.BytesIO(doc_file.data))
+    assert "1 смена" in wb_chat.sheetnames
 
     # Student cannot mutate admin settings -> 403
     with pytest.raises(web.HTTPForbidden):

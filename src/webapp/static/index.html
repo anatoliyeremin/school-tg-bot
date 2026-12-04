@@ -933,14 +933,33 @@
 
     tr.day-sep td {
       background: var(--bg-page);
-      color: var(--section-hdr);
-      font-weight: 700;
-      font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.4px;
-      padding: 6px 10px;
+      padding: 6px 0;
+      border-right: 0;
+    }
+
+    .day-sep-label {
       position: sticky;
-      left: 0;
+      left: 10px;
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 700;
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      white-space: nowrap;
+    }
+
+    .slot-day-tag {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+      margin-bottom: 1px;
     }
 
     .m-cell {
@@ -1122,6 +1141,7 @@ const S = {
   schoolShowTeachers: true,
   schoolData: null,
   selectedSchoolCell: null,
+  history: [],
   expandedIdx: -1,
   bellsTab: 's1',
   canteenShift: 1,
@@ -1254,7 +1274,7 @@ function buildSelectorHtml() {
           ${CHEVRON_SVG}
         </div>
         <button class="btn ${S.schoolShowTeachers ? '' : 'sec'}" data-toggle-teachers="1">Учителя</button>
-        <a class="btn sec xl-link" href="/api/export/school.xlsx" download="raspisanie_vsey_shkoly.xlsx" target="_blank">📊 Excel</a>
+        <button id="exportExcelBtn" class="btn sec" data-action="exportExcel">📊 Excel</button>
       </div>`;
   }
   if (S.mode === 'class') {
@@ -1427,7 +1447,7 @@ function buildSchoolMatrixHtml() {
   const colSpan = 1 + d.classes.length;
   const bodyRows = d.days.map(dayObj => {
     const banner = showDayBanners
-      ? `<tr class="day-sep"><td colspan="${colSpan}">${E(dayObj.name)}</td></tr>`
+      ? `<tr class="day-sep"><td colspan="${colSpan}"><span class="day-sep-label">${E(dayObj.name)}</span></td></tr>`
       : '';
     const rows = dayObj.slots.map(sl => {
       const tds = d.classes.map(cls => {
@@ -1457,9 +1477,11 @@ function buildSchoolMatrixHtml() {
           </td>`;
       }).join('');
       const [tStart] = splitTimeRange(sl.time);
+      const dayBadge = showDayBanners ? `<div class="slot-day-tag">${E(dayObj.short)}</div>` : '';
       return `
         <tr>
           <td class="slot-sticky">
+            ${dayBadge}
             <div style="font-weight:700">${sl.local_slot} ур.</div>
             <div style="font-size:10.5px;color:var(--subtitle)">${E(tStart)}</div>
           </td>
@@ -1811,6 +1833,137 @@ const TAB_TITLES = {
   admin: 'Панель',
 };
 
+const EXCEL_URL = '/api/export/school.xlsx';
+
+function syncBackButton() {
+  if (!tg || !tg.BackButton) return;
+  try {
+    const canGoBack = S.history.length > 0 || Boolean(S.selectedSchoolCell) || S.showTeacherPicker || S.expandedIdx >= 0;
+    if (canGoBack) tg.BackButton.show();
+    else tg.BackButton.hide();
+  } catch (_) {}
+}
+
+function pushHistory() {
+  S.history.push({
+    tab: S.tab,
+    mode: S.mode,
+    selectedClass: S.selectedClass,
+    selectedTeacher: S.selectedTeacher,
+    selectedRoom: S.selectedRoom,
+    selectedDay: S.selectedDay,
+    schoolShift: S.schoolShift,
+    schoolGrade: S.schoolGrade,
+    schoolDay: S.schoolDay,
+  });
+  if (S.history.length > 20) S.history.shift();
+}
+
+async function goBack() {
+  haptic();
+  if (S.selectedSchoolCell) {
+    S.selectedSchoolCell = null;
+    const sc = document.querySelector('.matrix-scroll');
+    const sx = sc ? sc.scrollLeft : 0;
+    const sy = sc ? sc.scrollTop : 0;
+    const bodyEl = document.getElementById('schedBody');
+    if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+    const sc2 = document.querySelector('.matrix-scroll');
+    if (sc2) { sc2.scrollLeft = sx; sc2.scrollTop = sy; }
+    syncBackButton();
+    return;
+  }
+  if (S.expandedIdx >= 0) {
+    S.expandedIdx = -1;
+    const bodyEl = document.getElementById('schedBody');
+    if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+    syncBackButton();
+    return;
+  }
+  if (S.showTeacherPicker) {
+    S.showTeacherPicker = false;
+    render();
+    return;
+  }
+  const prev = S.history.pop();
+  if (!prev) {
+    syncBackButton();
+    return;
+  }
+  Object.assign(S, prev);
+  storeSet('st_mode', S.mode);
+  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
+  try {
+    if (S.tab === 'sched') await loadCurrentSchedule();
+    else if (S.tab === 'bells') await loadBells();
+    else if (S.tab === 'subs') await loadSubs();
+    else await loadBootstrap();
+  } catch (e) {
+    toast(e.message);
+  }
+  render();
+}
+
+async function exportExcelSafe() {
+  const absUrl = new URL(EXCEL_URL, window.location.origin).href;
+  const triggerExternalDownload = () => {
+    if (tg && tg.isVersionAtLeast && tg.isVersionAtLeast('8.0') && typeof tg.downloadFile === 'function') {
+      try {
+        tg.downloadFile({ url: absUrl, file_name: 'raspisanie_vsey_shkoly.xlsx' });
+        return;
+      } catch (_) {}
+    }
+    if (tg && typeof tg.openLink === 'function') {
+      try {
+        tg.openLink(absUrl);
+        return;
+      } catch (_) {}
+    }
+    const a = document.createElement('a');
+    a.href = EXCEL_URL;
+    a.download = 'raspisanie_vsey_shkoly.xlsx';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const sendToChat = async () => {
+    try {
+      await api('/api/export/school-to-chat', { method: 'POST', body: '{}' });
+      toast('✅ Файл отправлен в чат с ботом');
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+
+  if (tg && typeof tg.showPopup === 'function') {
+    try {
+      tg.showPopup(
+        {
+          title: 'Экспорт расписания',
+          message: 'Выберите способ получения Excel-файла, чтобы не закрывать приложение:',
+          buttons: [
+            { id: 'chat', type: 'default', text: 'Отправить в чат' },
+            { id: 'download', type: 'default', text: 'Скачать файл' },
+            { id: 'cancel', type: 'cancel' },
+          ],
+        },
+        btnId => {
+          if (btnId === 'chat') sendToChat();
+          else if (btnId === 'download') triggerExternalDownload();
+        }
+      );
+      return;
+    } catch (_) {}
+  }
+
+  if (tg && tg.initData) {
+    await sendToChat();
+  } else {
+    triggerExternalDownload();
+  }
+}
+
 function render() {
   const titleEl = document.getElementById('pageTitle');
   if (titleEl) titleEl.textContent = TAB_TITLES[S.tab] || 'Расписание';
@@ -1819,11 +1972,12 @@ function render() {
   const isWide = S.tab === 'sched' && S.mode === 'school';
   app.classList.toggle('wide', isWide);
   if (topbarEl) topbarEl.classList.toggle('wide', isWide);
-  if (!S.boot) { app.innerHTML = `<div class="empty">Загрузка…</div>`; return; }
+  if (!S.boot) { app.innerHTML = `<div class="empty">Загрузка…</div>`; syncBackButton(); return; }
   if (S.tab === 'sched') app.innerHTML = renderSched();
   else if (S.tab === 'bells') app.innerHTML = renderBells();
   else if (S.tab === 'subs') app.innerHTML = renderSubs();
   else app.innerHTML = renderAdmin();
+  syncBackButton();
 }
 
 const appEl = document.getElementById('app');
@@ -1923,14 +2077,17 @@ appEl.addEventListener('click', async ev => {
       haptic();
       S.schoolShift = parseInt(ds.schoolShift, 10);
       S.schoolGrade = 0;
+      S.selectedSchoolCell = null;
       await loadCurrentSchedule();
       render();
     } else if (ds.schoolDay !== undefined) {
       haptic();
       S.schoolDay = parseInt(ds.schoolDay, 10);
+      S.selectedSchoolCell = null;
       await loadCurrentSchedule();
       const bodyEl = document.getElementById('schedBody');
       if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+      syncBackButton();
     } else if (ds.toggleTeachers) {
       haptic();
       S.schoolShowTeachers = !S.schoolShowTeachers;
@@ -1960,6 +2117,7 @@ appEl.addEventListener('click', async ev => {
         if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
         const sc2 = document.querySelector('.matrix-scroll');
         if (sc2) { sc2.scrollLeft = sx; sc2.scrollTop = sy; }
+        syncBackButton();
       }
     } else if (ds.pickTeacher) {
       haptic();
@@ -1983,8 +2141,10 @@ appEl.addEventListener('click', async ev => {
       S.expandedIdx = S.expandedIdx === idx ? -1 : idx;
       const bodyEl = document.getElementById('schedBody');
       if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+      syncBackButton();
     } else if (ds.jumpTeacher) {
       haptic();
+      pushHistory();
       S.mode = 'teacher';
       S.query = '';
       S.selectedTeacher = ds.jumpTeacher;
@@ -1994,6 +2154,7 @@ appEl.addEventListener('click', async ev => {
       render();
     } else if (ds.jumpRoom) {
       haptic();
+      pushHistory();
       S.mode = 'room';
       S.query = '';
       S.selectedRoom = ds.jumpRoom;
@@ -2003,6 +2164,7 @@ appEl.addEventListener('click', async ev => {
       render();
     } else if (ds.jumpClass) {
       haptic();
+      pushHistory();
       S.mode = 'class';
       S.query = '';
       S.selectedClass = ds.jumpClass;
@@ -2030,6 +2192,9 @@ appEl.addEventListener('click', async ev => {
       });
       await loadSubs();
       render();
+    } else if (ds.action === 'exportExcel') {
+      haptic();
+      await exportExcelSafe();
     } else if (ds.action === 'togglePicker') {
       haptic();
       S.showTeacherPicker = !S.showTeacherPicker;
@@ -2085,6 +2250,9 @@ document.querySelectorAll('#nav button').forEach(btn => {
     document.querySelectorAll('#nav button').forEach(b => b.classList.remove('on'));
     btn.classList.add('on');
     S.tab = btn.dataset.tab;
+    S.history = [];
+    S.selectedSchoolCell = null;
+    S.showTeacherPicker = false;
     try {
       if (S.tab === 'sched') await loadCurrentSchedule();
       else if (S.tab === 'bells') await loadBells();
@@ -2096,6 +2264,10 @@ document.querySelectorAll('#nav button').forEach(btn => {
     }
   });
 });
+
+if (tg && tg.BackButton) {
+  try { tg.BackButton.onClick(goBack); } catch (_) {}
+}
 
 (async function init() {
   try {

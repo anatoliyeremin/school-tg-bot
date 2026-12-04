@@ -54,8 +54,10 @@ async def run_bot(config: Config | None = None) -> None:
     await repo.init_db()
     await ensure_initial_seed(repo, cfg)
 
+    bot = Bot(token=cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+
     # Start embedded Mini App web server
-    webapp = create_webapp(repo, cfg)
+    webapp = create_webapp(repo, cfg, bot=bot)
     runner = web.AppRunner(webapp)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", cfg.webapp_port)
@@ -67,7 +69,6 @@ async def run_bot(config: Config | None = None) -> None:
     if not webapp_url:
         tunnel_proc, webapp_url = await start_auto_tunnel(cfg.webapp_port)
 
-    bot = Bot(token=cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = create_dispatcher(repo, cfg, webapp_url=webapp_url)
 
     try:

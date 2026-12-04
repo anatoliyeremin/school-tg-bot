@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
+from aiogram.types import BufferedInputFile
 from aiohttp import web
 
 from src.config import Config
@@ -18,12 +20,15 @@ from src.webapp.auth import validate_init_data
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 REPO_KEY = web.AppKey("repo", SchoolRepository)
 CONFIG_KEY = web.AppKey("config", Config)
+BOT_KEY = web.AppKey("bot", object)
 
 
-def create_webapp(repo: SchoolRepository, config: Config) -> web.Application:
+def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> web.Application:
     app = web.Application()
     app[REPO_KEY] = repo
     app[CONFIG_KEY] = config
+    if bot is not None:
+        app[BOT_KEY] = bot
 
     async def _resolve_request_user(request: web.Request) -> dict:
         init_data = request.headers.get("X-Telegram-Init-Data", "") or request.query.get("initData", "")
@@ -359,6 +364,28 @@ def create_webapp(repo: SchoolRepository, config: Config) -> web.Application:
             },
         )
 
+    async def handle_export_school_to_chat(request: web.Request) -> web.Response:
+        user_info = await _resolve_request_user(request)
+        if not user_info.get("authenticated") or not user_info.get("user_id"):
+            return web.json_response({"error": "Требуется авторизация через Telegram"}, status=401)
+        tg_bot = app.get(BOT_KEY)
+        if tg_bot is None:
+            return web.json_response({"error": "Бот недоступен для отправки в чат"}, status=503)
+        lessons = await repo.get_master_schedule()
+        if not lessons:
+            return web.json_response({"error": "Расписание еще не составлено"}, status=404)
+        classes = await repo.get_classes()
+        teachers = await repo.get_teachers()
+        rooms = await repo.get_rooms()
+        canteen = await repo.get_canteen_schedule()
+        xlsx_bytes = export_schedule_workbook(lessons, classes, teachers, rooms, canteen)
+        await tg_bot.send_document(
+            user_info["user_id"],
+            BufferedInputFile(xlsx_bytes, filename="raspisanie_vsey_shkoly.xlsx"),
+            caption="📊 Общее расписание всей школы (1 смена, 2 смена, по параллелям, учителя, кабинеты, столовая, звонки).",
+        )
+        return web.json_response({"ok": True})
+
     async def handle_bells(request: web.Request) -> web.Response:
         date_str = request.query.get("date", "").strip()
         shortened = await repo.get_shortened_day(date_str) if date_str else None
@@ -514,6 +541,7 @@ def create_webapp(repo: SchoolRepository, config: Config) -> web.Application:
     app.router.add_get("/api/schedule/room", handle_room_schedule)
     app.router.add_get("/api/schedule/school", handle_school_schedule)
     app.router.add_get("/api/export/school.xlsx", handle_export_school_xlsx)
+    app.router.add_post("/api/export/school-to-chat", handle_export_school_to_chat)
     app.router.add_get("/api/bells", handle_bells)
     app.router.add_get("/api/substitutions", handle_substitutions)
     app.router.add_post("/api/admin/settings", handle_admin_settings)
