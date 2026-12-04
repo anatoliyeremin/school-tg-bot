@@ -10,6 +10,7 @@ from src.domain.bells import get_day_bells, global_to_shift_lesson
 from src.domain.constants import DAY_NAMES_RU, DAY_SHORT_RU, get_shift_for_grade, parse_grade_from_class_name
 from src.domain.models import ShortenedDayConfig
 from src.services.canteen import build_canteen_schedule
+from src.services.excel_io import export_schedule_workbook
 from src.services.schedule_view import date_to_weekday, get_effective_day_schedule, get_next_school_dates
 from src.services.substitutions import auto_resolve_absences, find_affected_lessons
 from src.webapp.auth import validate_init_data
@@ -245,6 +246,119 @@ def create_webapp(repo: SchoolRepository, config: Config) -> web.Application:
             )
         return web.json_response({"room": room_num, "day": day, "day_name": DAY_NAMES_RU[day], "lessons": items})
 
+    async def handle_school_schedule(request: web.Request) -> web.Response:
+        try:
+            shift = int(request.query.get("shift", "1"))
+        except ValueError:
+            shift = 1
+        shift = 2 if shift == 2 else 1
+
+        try:
+            grade = int(request.query.get("grade", "0"))
+        except ValueError:
+            grade = 0
+
+        try:
+            day = int(request.query.get("day", "0"))
+        except ValueError:
+            day = 0
+        if day < -1 or day > 4:
+            day = 0
+
+        date_str = request.query.get("date", "").strip()
+        eff_wd = None
+        eff_lessons = None
+        eff_bells = None
+        if date_str:
+            try:
+                eff_wd = date_to_weekday(date_str)
+                eff_lessons, eff_bells, _ = await get_effective_day_schedule(repo, date_str)
+            except ValueError:
+                date_str = ""
+
+        all_classes = await repo.get_classes()
+        shift_classes = sorted([c for c in all_classes if c.shift == shift], key=lambda c: (c.grade, c.name))
+        grades = sorted({c.grade for c in shift_classes})
+        target_classes = [c for c in shift_classes if c.grade == grade] if grade > 0 else shift_classes
+
+        master = await repo.get_master_schedule()
+        slot_range = range(1, 9) if shift == 1 else range(7, 14)
+        day_indices = [0, 1, 2, 3, 4] if day == -1 else [day]
+
+        days_out = []
+        for d_idx in day_indices:
+            if eff_wd == d_idx and eff_lessons is not None:
+                d_les = eff_lessons
+                bmap = eff_bells or get_day_bells(d_idx)
+            else:
+                d_les = [l for l in master if l.day == d_idx]
+                bmap = get_day_bells(d_idx)
+            by_key = {(l.class_name, l.global_slot): l for l in d_les}
+            slots_out = []
+            for s in slot_range:
+                b = bmap.get(s)
+                cells = {}
+                for cls in target_classes:
+                    les = by_key.get((cls.name, s))
+                    if not les:
+                        continue
+                    cells[cls.name] = {
+                        "subject": les.subject,
+                        "teacher_1": les.teacher_1,
+                        "room_1": les.room_1,
+                        "is_split": les.is_split,
+                        "subject_2": les.subject_2,
+                        "teacher_2": les.teacher_2,
+                        "room_2": les.room_2,
+                        "is_substituted": les.is_substituted,
+                        "substitution_note": les.substitution_note,
+                    }
+                slots_out.append(
+                    {
+                        "global_slot": s,
+                        "local_slot": global_to_shift_lesson(s, shift),
+                        "time": b.time_range if b else f"слот {s}",
+                        "cells": cells,
+                    }
+                )
+            days_out.append(
+                {
+                    "day": d_idx,
+                    "name": DAY_NAMES_RU[d_idx],
+                    "short": DAY_SHORT_RU[d_idx],
+                    "slots": slots_out,
+                }
+            )
+
+        return web.json_response(
+            {
+                "shift": shift,
+                "grade": grade,
+                "day": day,
+                "grades": grades,
+                "classes": [{"name": c.name, "grade": c.grade, "shift": c.shift} for c in target_classes],
+                "days": days_out,
+            }
+        )
+
+    async def handle_export_school_xlsx(_: web.Request) -> web.Response:
+        lessons = await repo.get_master_schedule()
+        if not lessons:
+            return web.json_response({"error": "Расписание еще не составлено"}, status=404)
+        classes = await repo.get_classes()
+        teachers = await repo.get_teachers()
+        rooms = await repo.get_rooms()
+        canteen = await repo.get_canteen_schedule()
+        xlsx_bytes = export_schedule_workbook(lessons, classes, teachers, rooms, canteen)
+        return web.Response(
+            body=xlsx_bytes,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": 'attachment; filename="raspisanie_vsey_shkoly.xlsx"',
+                "Cache-Control": "no-store",
+            },
+        )
+
     async def handle_bells(request: web.Request) -> web.Response:
         date_str = request.query.get("date", "").strip()
         shortened = await repo.get_shortened_day(date_str) if date_str else None
@@ -398,6 +512,8 @@ def create_webapp(repo: SchoolRepository, config: Config) -> web.Application:
     app.router.add_get("/api/schedule/class", handle_class_schedule)
     app.router.add_get("/api/schedule/teacher", handle_teacher_schedule)
     app.router.add_get("/api/schedule/room", handle_room_schedule)
+    app.router.add_get("/api/schedule/school", handle_school_schedule)
+    app.router.add_get("/api/export/school.xlsx", handle_export_school_xlsx)
     app.router.add_get("/api/bells", handle_bells)
     app.router.add_get("/api/substitutions", handle_substitutions)
     app.router.add_post("/api/admin/settings", handle_admin_settings)

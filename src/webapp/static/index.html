@@ -108,6 +108,14 @@
       padding: 4px 16px 16px;
     }
 
+    .wrap.wide {
+      max-width: 1120px;
+    }
+
+    .topbar.wide {
+      max-width: 1120px;
+    }
+
     .seg {
       display: flex;
       gap: 2px;
@@ -799,6 +807,204 @@
       display: none;
       backdrop-filter: blur(10px);
     }
+
+    /* Whole-School Matrix */
+    .school-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+
+    .school-toolbar .select-wrap {
+      flex: 1 1 160px;
+      margin-bottom: 0;
+    }
+
+    .school-toolbar .hig-select {
+      height: 40px;
+      font-size: 14px;
+      border-radius: var(--radius-md);
+    }
+
+    .school-days {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 4px;
+      background: var(--bg-card);
+      border: 0.5px solid var(--sep);
+      border-radius: var(--radius-md);
+      padding: 4px;
+      margin-bottom: 10px;
+    }
+
+    .school-days button {
+      border: 0;
+      border-radius: 8px;
+      padding: 7px 2px;
+      background: transparent;
+      color: var(--subtitle);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .school-days button.on {
+      background: var(--btn);
+      color: var(--btntxt);
+    }
+
+    .matrix-scroll {
+      overflow: auto;
+      max-height: 66vh;
+      -webkit-overflow-scrolling: touch;
+      background: var(--bg-card);
+      border: 0.5px solid var(--sep);
+      border-radius: var(--radius-lg);
+      margin-bottom: 12px;
+    }
+
+    #schoolMatrix {
+      border-collapse: separate;
+      border-spacing: 0;
+      width: max-content;
+      min-width: 100%;
+      font-size: 12px;
+    }
+
+    #schoolMatrix th,
+    #schoolMatrix td {
+      border-right: 0.5px solid var(--sep);
+      border-bottom: 0.5px solid var(--sep);
+      padding: 6px 7px;
+      vertical-align: top;
+      text-align: left;
+      background: var(--bg-card);
+    }
+
+    #schoolMatrix thead th {
+      position: sticky;
+      top: 0;
+      z-index: 6;
+      background: var(--bg-card);
+      text-align: center;
+      font-weight: 700;
+      font-size: 12.5px;
+      padding: 8px 6px;
+      white-space: nowrap;
+      border-bottom: 1px solid var(--sep);
+    }
+
+    #schoolMatrix th.slot-sticky,
+    #schoolMatrix td.slot-sticky {
+      position: sticky;
+      left: 0;
+      z-index: 5;
+      background: var(--bg-card);
+      min-width: 68px;
+      max-width: 68px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+      border-right: 1px solid var(--sep);
+    }
+
+    #schoolMatrix thead th.slot-sticky {
+      z-index: 8;
+    }
+
+    .th-cls-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+
+    .th-cls-btn:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    tr.day-sep td {
+      background: var(--bg-page);
+      color: var(--section-hdr);
+      font-weight: 700;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      padding: 6px 10px;
+      position: sticky;
+      left: 0;
+    }
+
+    .m-cell {
+      min-width: 112px;
+      max-width: 144px;
+      cursor: pointer;
+      position: relative;
+      transition: background 0.12s ease;
+    }
+
+    .m-cell.vd {
+      background: var(--warn-bg);
+    }
+
+    .m-cell.subd {
+      background: rgba(245, 158, 11, 0.22);
+    }
+
+    .m-cell.sel {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+
+    .m-inner {
+      border-left: 3px solid transparent;
+      padding-left: 6px;
+    }
+
+    .m-subj {
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.24;
+      word-break: break-word;
+    }
+
+    .m-room {
+      color: var(--subtitle);
+      font-size: 11px;
+      font-weight: 600;
+      margin-left: 3px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .m-tch {
+      font-size: 11px;
+      color: var(--subtitle);
+      margin-top: 2px;
+      line-height: 1.2;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .detail-card {
+      background: var(--bg-card);
+      border: 0.5px solid var(--sep);
+      border-radius: var(--radius-lg);
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+
+    .xl-link {
+      text-decoration: none;
+    }
   </style>
 </head>
 <body>
@@ -910,6 +1116,12 @@ const S = {
   selectedDay: Math.min(4, Math.max(0, (new Date().getDay() + 6) % 7)),
   selectedDate: '',
   schedData: null,
+  schoolShift: 1,
+  schoolGrade: 0,
+  schoolDay: Math.min(4, Math.max(0, (new Date().getDay() + 6) % 7)),
+  schoolShowTeachers: true,
+  schoolData: null,
+  selectedSchoolCell: null,
   expandedIdx: -1,
   bellsTab: 's1',
   canteenShift: 1,
@@ -982,7 +1194,13 @@ async function loadBootstrap() {
     }
   }
 
-  if (savedMode && ['class', 'teacher', 'room'].includes(savedMode)) {
+  const urlMode = (() => {
+    try { return new URLSearchParams(window.location.search).get('mode') || ''; } catch (_) { return ''; }
+  })();
+
+  if (urlMode === 'school') {
+    S.mode = 'school';
+  } else if (savedMode && ['class', 'teacher', 'room', 'school'].includes(savedMode)) {
     S.mode = savedMode;
   } else if (u.role === 'teacher' && u.teacher_name) {
     S.mode = 'teacher';
@@ -991,7 +1209,12 @@ async function loadBootstrap() {
 
 async function loadCurrentSchedule() {
   S.expandedIdx = -1;
-  if (S.mode === 'class' && S.selectedClass) {
+  S.selectedSchoolCell = null;
+  if (S.mode === 'school') {
+    S.schoolData = await api(
+      `/api/schedule/school?shift=${S.schoolShift}&grade=${S.schoolGrade}&day=${S.schoolDay}&date=${encodeURIComponent(S.selectedDate)}`
+    );
+  } else if (S.mode === 'class' && S.selectedClass) {
     S.schedData = await api(`/api/schedule/class?name=${encodeURIComponent(S.selectedClass)}&date=${encodeURIComponent(S.selectedDate)}`);
   } else if (S.mode === 'teacher' && S.selectedTeacher) {
     S.schedData = await api(`/api/schedule/teacher?name=${encodeURIComponent(S.selectedTeacher)}&date=${encodeURIComponent(S.selectedDate)}`);
@@ -1013,6 +1236,27 @@ async function loadSubs() {
 
 function buildSelectorHtml() {
   const b = S.boot;
+  if (S.mode === 'school') {
+    const d = S.schoolData;
+    const grades = (d && d.grades) || [];
+    const gradeOpts = [
+      `<option value="0"${S.schoolGrade === 0 ? ' selected' : ''}>Все параллели (${S.schoolShift} см.)</option>`,
+      ...grades.map(g => `<option value="${g}"${S.schoolGrade === g ? ' selected' : ''}>${g} классы</option>`),
+    ].join('');
+    return `
+      <div class="seg" style="margin-bottom:8px">
+        <button class="${S.schoolShift === 1 ? 'on' : ''}" data-school-shift="1">1 смена (5, 9–11)</button>
+        <button class="${S.schoolShift === 2 ? 'on' : ''}" data-school-shift="2">2 смена (6–8)</button>
+      </div>
+      <div class="school-toolbar">
+        <div class="select-wrap">
+          <select id="schoolGradeSelect" class="hig-select" aria-label="Параллель">${gradeOpts}</select>
+          ${CHEVRON_SVG}
+        </div>
+        <button class="btn ${S.schoolShowTeachers ? '' : 'sec'}" data-toggle-teachers="1">Учителя</button>
+        <a class="btn sec xl-link" href="/api/export/school.xlsx" download="raspisanie_vsey_shkoly.xlsx" target="_blank">📊 Excel</a>
+      </div>`;
+  }
   if (S.mode === 'class') {
     const byGrade = new Map();
     b.classes.forEach(c => {
@@ -1126,7 +1370,123 @@ function buildLessonActionsHtml(l) {
   return btns.join('');
 }
 
+function isVdSubject(subj) {
+  const s = String(subj || '').toLowerCase();
+  return s.includes('вд') || s.includes('разговор') || s.includes('горизонт');
+}
+
+function shortLastName(name) {
+  return String(name || '').trim().split(/\s+/)[0] || '';
+}
+
+function buildSchoolDetailHtml() {
+  const sel = S.selectedSchoolCell;
+  if (!sel || !sel.cell) return '';
+  const c = sel.cell;
+  const teachersTxt = (c.is_split && c.teacher_2)
+    ? `1 гр: ${c.teacher_1} (каб. ${c.room_1}) · 2 гр: ${c.teacher_2} (каб. ${c.room_2})`
+    : `${c.teacher_1} · каб. ${c.room_1}`;
+  const btns = [];
+  btns.push(`<button class="jump-btn" data-jump-class="${E(sel.className)}">Класс ${E(sel.className)} →</button>`);
+  if (c.teacher_1) btns.push(`<button class="jump-btn" data-jump-teacher="${E(c.teacher_1)}">${E(c.teacher_1)} →</button>`);
+  if (c.room_1) btns.push(`<button class="jump-btn" data-jump-room="${E(c.room_1)}">Каб. ${E(c.room_1)} →</button>`);
+  if (c.is_split && c.teacher_2) btns.push(`<button class="jump-btn" data-jump-teacher="${E(c.teacher_2)}">${E(c.teacher_2)} →</button>`);
+  if (c.is_split && c.room_2 && c.room_2 !== c.room_1) btns.push(`<button class="jump-btn" data-jump-room="${E(c.room_2)}">Каб. ${E(c.room_2)} →</button>`);
+  return `
+    <div id="schoolCellDetail" class="detail-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px">
+        <div class="les-title-row">
+          <span class="cls-tag">${E(sel.className)}</span>
+          <span class="les-subj">${E(c.subject)}</span>
+          ${c.is_substituted ? `<span class="warn-pill">Замена</span>` : ''}
+        </div>
+        <span class="tch-subj">${E(sel.dayName)} · ${sel.localSlot} ур. (${E(sel.time)})</span>
+      </div>
+      <div class="les-sub" style="margin-bottom:8px">${E(teachersTxt)}${c.substitution_note ? ` · ${E(c.substitution_note)}` : ''}</div>
+      <div class="drawer-actions">${btns.join('')}</div>
+    </div>`;
+}
+
+function buildSchoolMatrixHtml() {
+  const b = S.boot;
+  const d = S.schoolData;
+  const dayBtns = `
+    <div class="school-days">
+      ${b.day_short.map((n, i) => `<button class="${S.schoolDay === i ? 'on' : ''}" data-school-day="${i}">${n}</button>`).join('')}
+      <button class="${S.schoolDay === -1 ? 'on' : ''}" data-school-day="-1">Неделя</button>
+    </div>`;
+
+  if (!d) return dayBtns + `<div class="empty">Загрузка общей таблицы…</div>`;
+  if (!d.classes.length) return dayBtns + `<div class="empty">Нет классов для выбранного фильтра</div>`;
+
+  const ths = d.classes.map(c =>
+    `<th><button class="th-cls-btn" data-jump-class="${E(c.name)}">${E(c.name)}</button></th>`
+  ).join('');
+
+  const showDayBanners = d.days.length > 1;
+  const colSpan = 1 + d.classes.length;
+  const bodyRows = d.days.map(dayObj => {
+    const banner = showDayBanners
+      ? `<tr class="day-sep"><td colspan="${colSpan}">${E(dayObj.name)}</td></tr>`
+      : '';
+    const rows = dayObj.slots.map(sl => {
+      const tds = d.classes.map(cls => {
+        const c = sl.cells[cls.name];
+        if (!c) return `<td></td>`;
+        const rooms = (c.is_split && c.room_2 && c.room_2 !== c.room_1) ? `${c.room_1}/${c.room_2}` : c.room_1;
+        const tchTxt = S.schoolShowTeachers
+          ? `<div class="m-tch">${E(c.is_split && c.teacher_2 ? `${shortLastName(c.teacher_1)} / ${shortLastName(c.teacher_2)}` : c.teacher_1)}</div>`
+          : '';
+        const isSel = S.selectedSchoolCell &&
+          S.selectedSchoolCell.day === dayObj.day &&
+          S.selectedSchoolCell.globalSlot === sl.global_slot &&
+          S.selectedSchoolCell.className === cls.name;
+        const clsNames = [
+          'm-cell',
+          isVdSubject(c.subject) ? 'vd' : '',
+          c.is_substituted ? 'subd' : '',
+          isSel ? 'sel' : '',
+        ].filter(Boolean).join(' ');
+        const accent = colorForSubject(c.subject);
+        return `
+          <td class="${clsNames}" data-pick-cell="1" data-c-day="${dayObj.day}" data-c-slot="${sl.global_slot}" data-c-cls="${E(cls.name)}">
+            <div class="m-inner" style="border-left-color:${accent}">
+              <div class="m-subj">${E(c.subject)}<span class="m-room">${E(rooms)}</span></div>
+              ${tchTxt}
+            </div>
+          </td>`;
+      }).join('');
+      const [tStart] = splitTimeRange(sl.time);
+      return `
+        <tr>
+          <td class="slot-sticky">
+            <div style="font-weight:700">${sl.local_slot} ур.</div>
+            <div style="font-size:10.5px;color:var(--subtitle)">${E(tStart)}</div>
+          </td>
+          ${tds}
+        </tr>`;
+    }).join('');
+    return banner + rows;
+  }).join('');
+
+  return `
+    ${dayBtns}
+    ${buildSchoolDetailHtml()}
+    <div class="matrix-scroll">
+      <table id="schoolMatrix">
+        <thead>
+          <tr>
+            <th class="slot-sticky">Урок</th>
+            ${ths}
+          </tr>
+        </thead>
+        <tbody>${bodyRows}</tbody>
+      </table>
+    </div>`;
+}
+
 function buildSchedBodyHtml() {
+  if (S.mode === 'school') return buildSchoolMatrixHtml();
   const b = S.boot;
   const d = S.schedData;
   const dayCounts = (d && d.days) ? d.days.map(x => x.lessons.length) : null;
@@ -1234,6 +1594,7 @@ function renderSched() {
       <button class="${S.mode === 'class' ? 'on' : ''}" data-set-mode="class">Классы</button>
       <button class="${S.mode === 'teacher' ? 'on' : ''}" data-set-mode="teacher">Учителя</button>
       <button class="${S.mode === 'room' ? 'on' : ''}" data-set-mode="room">Кабинеты</button>
+      <button class="${S.mode === 'school' ? 'on' : ''}" data-set-mode="school">Вся школа</button>
     </div>
     ${searchBar}
     <div id="selectorResults">${buildSelectorHtml()}</div>
@@ -1454,6 +1815,10 @@ function render() {
   const titleEl = document.getElementById('pageTitle');
   if (titleEl) titleEl.textContent = TAB_TITLES[S.tab] || 'Расписание';
   const app = document.getElementById('app');
+  const topbarEl = document.querySelector('.topbar');
+  const isWide = S.tab === 'sched' && S.mode === 'school';
+  app.classList.toggle('wide', isWide);
+  if (topbarEl) topbarEl.classList.toggle('wide', isWide);
   if (!S.boot) { app.innerHTML = `<div class="empty">Загрузка…</div>`; return; }
   if (S.tab === 'sched') app.innerHTML = renderSched();
   else if (S.tab === 'bells') app.innerHTML = renderBells();
@@ -1483,6 +1848,12 @@ appEl.addEventListener('change', async ev => {
     haptic();
     S.selectedRoom = t.value;
     storeSet('st_room', S.selectedRoom);
+    await loadCurrentSchedule();
+    const bodyEl = document.getElementById('schedBody');
+    if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+  } else if (t.id === 'schoolGradeSelect') {
+    haptic();
+    S.schoolGrade = parseInt(t.value, 10) || 0;
     await loadCurrentSchedule();
     const bodyEl = document.getElementById('schedBody');
     if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
@@ -1536,7 +1907,7 @@ appEl.addEventListener('click', async ev => {
     return;
   }
 
-  const btn = target.closest('[data-set-mode],[data-pick-teacher],[data-pick-day],[data-expand-row],[data-jump-teacher],[data-jump-room],[data-jump-class],[data-bells-tab],[data-canteen-shift],[data-subs-shift],[data-toggle-absent],[data-action],[data-step-tables]');
+  const btn = target.closest('[data-set-mode],[data-pick-teacher],[data-pick-day],[data-expand-row],[data-jump-teacher],[data-jump-room],[data-jump-class],[data-school-shift],[data-school-day],[data-toggle-teachers],[data-pick-cell],[data-bells-tab],[data-canteen-shift],[data-subs-shift],[data-toggle-absent],[data-action],[data-step-tables]');
   if (!btn) return;
   const ds = btn.dataset;
 
@@ -1548,6 +1919,48 @@ appEl.addEventListener('click', async ev => {
       storeSet('st_mode', S.mode);
       await loadCurrentSchedule();
       render();
+    } else if (ds.schoolShift) {
+      haptic();
+      S.schoolShift = parseInt(ds.schoolShift, 10);
+      S.schoolGrade = 0;
+      await loadCurrentSchedule();
+      render();
+    } else if (ds.schoolDay !== undefined) {
+      haptic();
+      S.schoolDay = parseInt(ds.schoolDay, 10);
+      await loadCurrentSchedule();
+      const bodyEl = document.getElementById('schedBody');
+      if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+    } else if (ds.toggleTeachers) {
+      haptic();
+      S.schoolShowTeachers = !S.schoolShowTeachers;
+      render();
+    } else if (ds.pickCell) {
+      haptic();
+      const dayNum = parseInt(ds.cDay, 10);
+      const slotNum = parseInt(ds.cSlot, 10);
+      const clsName = ds.cCls;
+      const dObj = S.schoolData && S.schoolData.days.find(x => x.day === dayNum);
+      const sObj = dObj && dObj.slots.find(x => x.global_slot === slotNum);
+      const cell = sObj && sObj.cells[clsName];
+      if (cell) {
+        S.selectedSchoolCell = {
+          day: dayNum,
+          dayName: dObj.name,
+          globalSlot: slotNum,
+          localSlot: sObj.local_slot,
+          time: sObj.time,
+          className: clsName,
+          cell,
+        };
+        const sc = document.querySelector('.matrix-scroll');
+        const sx = sc ? sc.scrollLeft : 0;
+        const sy = sc ? sc.scrollTop : 0;
+        const bodyEl = document.getElementById('schedBody');
+        if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+        const sc2 = document.querySelector('.matrix-scroll');
+        if (sc2) { sc2.scrollLeft = sx; sc2.scrollTop = sy; }
+      }
     } else if (ds.pickTeacher) {
       haptic();
       S.selectedTeacher = ds.pickTeacher;

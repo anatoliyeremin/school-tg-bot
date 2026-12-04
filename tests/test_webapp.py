@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 from urllib.parse import quote
 
@@ -9,6 +10,7 @@ from aiohttp import web
 from aiohttp.base_protocol import BaseProtocol
 from aiohttp.streams import StreamReader
 from aiohttp.test_utils import make_mocked_request
+from openpyxl import load_workbook
 
 from src.config import Config
 from src.data.school_seed import build_seed_data
@@ -83,6 +85,9 @@ async def test_webapp_endpoints_and_admin_auth(tmp_path) -> None:
     assert 'id="selectorResults"' in r_idx.text
     assert 'id="absentPickerList"' in r_idx.text
     assert 'id="subDateSelect"' in r_idx.text
+    assert 'id="schoolGradeSelect"' in r_idx.text
+    assert "Вся школа" in r_idx.text
+    assert "/api/export/school.xlsx" in r_idx.text
 
     r_boot = await _dispatch(app, "GET", "/api/bootstrap", headers=admin_hdr)
     assert r_boot.status == 200
@@ -102,6 +107,24 @@ async def test_webapp_endpoints_and_admin_auth(tmp_path) -> None:
     r_bells = await _dispatch(app, "GET", "/api/bells")
     assert r_bells.status == 200
     assert len(json.loads(r_bells.text)["canteen"]) == 2
+
+    r_sch1 = await _dispatch(app, "GET", "/api/schedule/school?shift=1&day=0")
+    assert r_sch1.status == 200
+    sch1 = json.loads(r_sch1.text)
+    assert [c["name"] for c in sch1["classes"]] == ["5А"]
+    assert len(sch1["days"]) == 1
+
+    r_sch2 = await _dispatch(app, "GET", "/api/schedule/school?shift=2&day=-1")
+    assert r_sch2.status == 200
+    sch2 = json.loads(r_sch2.text)
+    assert [c["name"] for c in sch2["classes"]] == ["6А"]
+    assert len(sch2["days"]) == 5
+
+    r_xlsx = await _dispatch(app, "GET", "/api/export/school.xlsx")
+    assert r_xlsx.status == 200
+    wb_exp = load_workbook(io.BytesIO(r_xlsx.body))
+    assert "1 смена" in wb_exp.sheetnames
+    assert "По параллелям" in wb_exp.sheetnames
 
     # Student cannot mutate admin settings -> 403
     with pytest.raises(web.HTTPForbidden):

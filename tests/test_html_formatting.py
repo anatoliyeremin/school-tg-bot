@@ -3,12 +3,13 @@ from __future__ import annotations
 from html.parser import HTMLParser
 
 from src.domain.bells import get_day_bells
-from src.domain.models import CanteenAssignment, DailyOverride, ScheduledLesson, ShortenedDayConfig
+from src.domain.models import CanteenAssignment, DailyOverride, ScheduledLesson, SchoolClass, ShortenedDayConfig
 from src.services.schedule_view import (
     format_bells_text,
     format_canteen_text,
     format_class_day,
     format_class_week,
+    format_parallel_day,
     format_room_day,
     format_substitutions_text,
     format_teacher_day,
@@ -121,6 +122,7 @@ def test_all_formatters_produce_valid_escaped_telegram_html() -> None:
             ],
             ["Иванова Е.А."],
         ),
+        format_parallel_day(5, 1, lessons, bells, [SchoolClass(name="5А")], date_label="2026-12-08"),
     ]
 
     for out in outputs:

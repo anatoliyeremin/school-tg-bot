@@ -59,7 +59,10 @@ def test_export_schedule_and_substitutions_workbooks() -> None:
 
     xlsx = export_schedule_workbook(res.lessons, small_cls, small_t, rooms, res.canteen_assignments)
     wb = load_workbook(io.BytesIO(xlsx))
-    assert set(wb.sheetnames) == {"1 смена", "2 смена", "Учителя", "Кабинеты", "Столовая", "Звонки"}
+    assert set(wb.sheetnames) == {"1 смена", "2 смена", "По параллелям", "Учителя", "Кабинеты", "Столовая", "Звонки"}
+    ws_s1 = wb["1 смена"]
+    assert len(ws_s1.merged_cells.ranges) > 0
+    assert any(ws_s1.cell(r, 4).value for r in range(4, 20))
 
     ovs = [
         DailyOverride(

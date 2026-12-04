@@ -36,8 +36,18 @@ _DAY_TO_INDEX: dict[str, int] = {
 _HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
 _HEADER_FONT = Font(color="FFFFFF", bold=True, size=11)
 _SUBHEADER_FILL = PatternFill("solid", fgColor="D9E1F2")
-_WARN_FILL = PatternFill("solid", fgColor="FFF2CC")
-_THIN_SIDE = Side(style="thin", color="BFBFBF")
+_WARN_FILL = PatternFill("solid", fgColor="FEF3C7")
+_VD_FILL = PatternFill("solid", fgColor="FFF8E1")
+_ALT_FILL = PatternFill("solid", fgColor="F9FAFB")
+_DAY_COL_FILL = PatternFill("solid", fgColor="EDF2F7")
+_PARALLEL_FILLS = [
+    PatternFill("solid", fgColor="E2F0D9"),
+    PatternFill("solid", fgColor="DDEBF7"),
+    PatternFill("solid", fgColor="EAE4F7"),
+    PatternFill("solid", fgColor="FCE4D6"),
+]
+_THIN_SIDE = Side(style="thin", color="D1D5DB")
+_MED_DARK = Side(style="medium", color="374151")
 _BORDER = Border(left=_THIN_SIDE, right=_THIN_SIDE, top=_THIN_SIDE, bottom=_THIN_SIDE)
 
 
@@ -428,15 +438,74 @@ def parse_csv_or_zip_upload(filename: str, file_bytes: bytes) -> ParsedUploadRes
     return res
 
 
+def _short_teacher(name: str | None) -> str:
+    if not name:
+        return ""
+    return name.strip()
+
+
+def _format_cell_lesson(les: ScheduledLesson) -> tuple[str, str]:
+    """Return (top_line: bold subject + room, bottom_line: teacher(s))."""
+    if les.is_split and les.teacher_2:
+        rooms = f"{les.room_1}/{les.room_2}" if les.room_2 and les.room_2 != les.room_1 else les.room_1
+        top = f"{les.subject} {rooms}".strip()
+        t1 = les.teacher_1.split()[0] if les.teacher_1 else ""
+        t2 = les.teacher_2.split()[0] if les.teacher_2 else ""
+        bottom = f"{t1} / {t2}".strip(" /")
+        return top, bottom
+    top = f"{les.subject} {les.room_1}".strip()
+    return top, _short_teacher(les.teacher_1)
+
+
+def _is_vd_subject(subject: str) -> bool:
+    s = subject.lower()
+    return "вд" in s or "разговор" in s or "горизонт" in s
+
+
+def _safe_merge(ws, min_row: int, max_row: int, min_col: int, max_col: int) -> None:
+    if max_row > min_row or max_col > min_col:
+        ws.merge_cells(start_row=min_row, start_column=min_col, end_row=max_row, end_column=max_col)
+
+
+def _apply_region_border(
+    ws,
+    min_row: int,
+    max_row: int,
+    min_col: int,
+    max_col: int,
+    *,
+    bottom_side: Side | None = None,
+) -> None:
+    for r in range(min_row, max_row + 1):
+        b_side = bottom_side if (bottom_side is not None and r == max_row) else _THIN_SIDE
+        for c in range(min_col, max_col + 1):
+            ws.cell(row=r, column=c).border = Border(
+                left=_THIN_SIDE,
+                right=_THIN_SIDE,
+                top=_THIN_SIDE,
+                bottom=b_side,
+            )
+
+
+def _configure_landscape_print(ws, *, title_rows: str | None = None) -> None:
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    if title_rows:
+        ws.print_title_rows = title_rows
+
+
 def export_schedule_workbook(
     lessons: list[ScheduledLesson],
     classes: list[SchoolClass],
     teachers: list[Teacher],
     rooms: list[Room],
     canteen: list[CanteenAssignment],
-    title: str = "Расписание уроков",
+    title: str = "Общее расписание школы",
 ) -> bytes:
-    """Export complete school schedule matching the school's real 1-я/2-я смена matrix format."""
+    """Export complete school schedule combining СУНЦ 2-row matrix + official parallel PDF blocks."""
     wb = Workbook()
     first_sheet = wb.active
     first_sheet.title = "1 смена"
@@ -450,43 +519,268 @@ def export_schedule_workbook(
             [c for c in classes if c.shift == shift],
             key=lambda c: (c.grade, c.name),
         )
-        ws.cell(row=1, column=1, value=f"{shift} СМЕНА — {title}").font = Font(bold=True, size=14)
-        headers = ["День недели", "Урок (время)"] + [c.name for c in shift_classes]
-        ws.append([])
-        ws.append(headers)
-        _style_header_row(ws, 3, len(headers))
-        ws.freeze_panes = "C4"
+        grades_lbl = "5, 9, 10, 11 классы" if shift == 1 else "6, 7, 8 классы"
+        total_cols = max(4, 3 + len(shift_classes))
 
-        slot_range = range(1, 9) if shift == 1 else range(7, 14)
+        # Row 1: Banner
+        banner_cell = ws.cell(row=1, column=1, value=f"{shift} СМЕНА — {title.upper()} ({grades_lbl})")
+        banner_cell.fill = _HEADER_FILL
+        banner_cell.font = Font(color="FFFFFF", bold=True, size=13)
+        banner_cell.alignment = Alignment(horizontal="center", vertical="center")
+        for c in range(2, total_cols + 1):
+            ws.cell(row=1, column=c).fill = _HEADER_FILL
+        _safe_merge(ws, 1, 1, 1, total_cols)
+        ws.row_dimensions[1].height = 28
+
+        if not shift_classes:
+            ws.cell(row=2, column=1, value="Нет классов в этой смене").font = Font(italic=True, color="6B7280")
+            return
+
+        # Row 2: Parallel group headers
+        p_lbl = ws.cell(row=2, column=1, value="Параллели")
+        p_lbl.fill = _SUBHEADER_FILL
+        p_lbl.font = Font(bold=True, size=9, color="374151")
+        p_lbl.alignment = Alignment(horizontal="center", vertical="center")
+        for c in (2, 3):
+            ws.cell(row=2, column=c).fill = _SUBHEADER_FILL
+        _safe_merge(ws, 2, 2, 1, 3)
+
+        col_idx = 4
+        grade_idx = 0
+        distinct_grades: list[int] = []
+        for cls in shift_classes:
+            if not distinct_grades or distinct_grades[-1] != cls.grade:
+                distinct_grades.append(cls.grade)
+        for g in distinct_grades:
+            group_cols = [c for c in shift_classes if c.grade == g]
+            start_c = col_idx
+            end_c = col_idx + len(group_cols) - 1
+            fill = _PARALLEL_FILLS[grade_idx % len(_PARALLEL_FILLS)]
+            cell = ws.cell(row=2, column=start_c, value=f"{g} классы")
+            cell.fill = fill
+            cell.font = Font(bold=True, size=10, color="1F2937")
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            for cc in range(start_c, end_c + 1):
+                ws.cell(row=2, column=cc).fill = fill
+                ws.cell(row=2, column=cc).border = _BORDER
+            _safe_merge(ws, 2, 2, start_c, end_c)
+            col_idx = end_c + 1
+            grade_idx += 1
+        _apply_region_border(ws, 2, 2, 1, 3)
+        ws.row_dimensions[2].height = 22
+
+        # Row 3: Column headers
+        fixed_headers = ["День", "№", "Время"]
+        for i, h in enumerate(fixed_headers, start=1):
+            hc = ws.cell(row=3, column=i, value=h)
+            hc.fill = _SUBHEADER_FILL
+            hc.font = Font(bold=True, size=10, color="111827")
+            hc.alignment = Alignment(horizontal="center", vertical="center")
+            hc.border = _BORDER
+        for c_offset, cls in enumerate(shift_classes):
+            cc = ws.cell(row=3, column=4 + c_offset, value=cls.name)
+            cc.fill = _SUBHEADER_FILL
+            cc.font = Font(bold=True, size=11, color="111827")
+            cc.alignment = Alignment(horizontal="center", vertical="center")
+            cc.border = _BORDER
+        ws.row_dimensions[3].height = 24
+        ws.freeze_panes = "D4"
+
+        slot_range = list(range(1, 9)) if shift == 1 else list(range(7, 14))
         row_cursor = 4
+        subj_font = Font(bold=True, size=9.5, color="111827")
+        teach_font = Font(size=8.5, color="4B5563")
+        day_font = Font(bold=True, size=10, color="1F2937")
+        num_font = Font(bold=True, size=9.5, color="1F2937")
+        time_font = Font(size=8.5, color="374151")
+
         for d in range(5):
             bells = get_day_bells(d)
-            for s in slot_range:
+            day_start_row = row_cursor
+            for slot_pos, s in enumerate(slot_range):
+                top_r = row_cursor
+                bot_r = row_cursor + 1
+                is_last_slot = slot_pos == len(slot_range) - 1
                 local_num = s if shift == 1 else (s - 7)
                 b = bells.get(s)
-                time_lbl = f"{local_num}. ({b.time_range})" if b else f"{local_num}."
-                ws.cell(row=row_cursor, column=1, value=DAY_NAMES_RU[d]).border = _BORDER
-                ws.cell(row=row_cursor, column=2, value=time_lbl).border = _BORDER
-                for c_idx, cls in enumerate(shift_classes, start=3):
+
+                c_num = ws.cell(row=top_r, column=2, value=f"{local_num}.")
+                c_num.font = num_font
+                c_num.alignment = Alignment(horizontal="center", vertical="center")
+                _safe_merge(ws, top_r, bot_r, 2, 2)
+
+                c_time = ws.cell(row=top_r, column=3, value=b.time_range if b else "")
+                c_time.font = time_font
+                c_time.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                _safe_merge(ws, top_r, bot_r, 3, 3)
+
+                for c_offset, cls in enumerate(shift_classes):
+                    col_n = 4 + c_offset
                     les = lessons_map.get((cls.name, d, s))
+                    top_cell = ws.cell(row=top_r, column=col_n)
+                    bot_cell = ws.cell(row=bot_r, column=col_n)
                     if les:
-                        if les.is_split and les.teacher_2:
-                            val = f"{les.subject} {les.room_1}/{les.room_2}"
+                        top_txt, bot_txt = _format_cell_lesson(les)
+                        top_cell.value = top_txt
+                        bot_cell.value = bot_txt
+                        top_cell.font = subj_font
+                        bot_cell.font = teach_font
+                        if les.is_substituted:
+                            fill = _WARN_FILL
+                        elif _is_vd_subject(les.subject):
+                            fill = _VD_FILL
                         else:
-                            val = f"{les.subject} {les.room_1}"
+                            fill = _ALT_FILL if slot_pos % 2 == 1 else None
                     else:
-                        val = ""
-                    cell = ws.cell(row=row_cursor, column=c_idx, value=val)
-                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-                    cell.border = _BORDER
-                    if les and les.is_substituted:
-                        cell.fill = _WARN_FILL
-                row_cursor += 1
-        _auto_fit_columns(ws, min_width=10, max_width=24)
+                        top_cell.value = ""
+                        bot_cell.value = ""
+                        fill = _ALT_FILL if slot_pos % 2 == 1 else None
+
+                    if fill is not None:
+                        top_cell.fill = fill
+                        bot_cell.fill = fill
+                    top_cell.alignment = Alignment(horizontal="center", vertical="bottom", wrap_text=True)
+                    bot_cell.alignment = Alignment(horizontal="center", vertical="top", wrap_text=True)
+
+                ws.row_dimensions[top_r].height = 17
+                ws.row_dimensions[bot_r].height = 15
+                _apply_region_border(
+                    ws,
+                    top_r,
+                    bot_r,
+                    2,
+                    total_cols,
+                    bottom_side=_MED_DARK if is_last_slot else None,
+                )
+                row_cursor += 2
+
+            day_end_row = row_cursor - 1
+            d_cell = ws.cell(row=day_start_row, column=1, value=DAY_NAMES_RU[d])
+            d_cell.font = day_font
+            d_cell.fill = _DAY_COL_FILL
+            d_cell.alignment = Alignment(horizontal="center", vertical="center", text_rotation=90)
+            for rr in range(day_start_row + 1, day_end_row + 1):
+                ws.cell(row=rr, column=1).fill = _DAY_COL_FILL
+            _safe_merge(ws, day_start_row, day_end_row, 1, 1)
+            _apply_region_border(ws, day_start_row, day_end_row, 1, 1, bottom_side=_MED_DARK)
+
+        ws.column_dimensions["A"].width = 4.8
+        ws.column_dimensions["B"].width = 4.5
+        ws.column_dimensions["C"].width = 13.0
+        for c_offset in range(len(shift_classes)):
+            ws.column_dimensions[get_column_letter(4 + c_offset)].width = 16.5
+        _configure_landscape_print(ws, title_rows="1:3")
 
     fill_shift_sheet(first_sheet, 1)
     ws_s2 = wb.create_sheet("2 смена")
     fill_shift_sheet(ws_s2, 2)
+
+    # По параллелям (печатная матрица в стиле официальных PDF школы)
+    ws_par = wb.create_sheet("По параллелям")
+    by_grade: dict[int, list[SchoolClass]] = {}
+    for c in sorted(classes, key=lambda x: (x.grade, x.name)):
+        by_grade.setdefault(c.grade, []).append(c)
+
+    blocks_spec: list[tuple[str, int, list[SchoolClass]]] = []
+    for g in sorted(by_grade):
+        if g in (10, 11):
+            continue
+        blocks_spec.append((f"{g} классы", get_shift_for_grade(g), by_grade[g]))
+    c10 = by_grade.get(10, [])
+    c11 = by_grade.get(11, [])
+    if c10 or c11:
+        if len(c10) + len(c11) <= 10:
+            blocks_spec.append(("10–11 классы", 1, c10 + c11))
+        else:
+            if c10:
+                blocks_spec.append(("10 классы", 1, c10))
+            if c11:
+                blocks_spec.append(("11 классы", 1, c11))
+
+    # Order blocks nicely: Shift 1 (5, 9, 10-11) then Shift 2 (6, 7, 8)
+    blocks_spec.sort(key=lambda item: (item[1], item[2][0].grade if item[2] else 0))
+
+    par_row = 1
+    max_par_cols = 2
+    for blk_title, shift, blk_classes in blocks_spec:
+        if not blk_classes:
+            continue
+        total_blk_cols = 2 + len(blk_classes)
+        max_par_cols = max(max_par_cols, total_blk_cols)
+
+        hdr = ws_par.cell(row=par_row, column=1, value=f"{shift} СМЕНА — {blk_title.upper()}")
+        hdr.fill = _HEADER_FILL
+        hdr.font = Font(color="FFFFFF", bold=True, size=11)
+        hdr.alignment = Alignment(horizontal="center", vertical="center")
+        for c in range(2, total_blk_cols + 1):
+            ws_par.cell(row=par_row, column=c).fill = _HEADER_FILL
+        _safe_merge(ws_par, par_row, par_row, 1, total_blk_cols)
+        ws_par.row_dimensions[par_row].height = 24
+        par_row += 1
+
+        # Class names header
+        for c_i, label in enumerate(["День", "№"] + [c.name for c in blk_classes], start=1):
+            hc = ws_par.cell(row=par_row, column=c_i, value=label)
+            hc.fill = _SUBHEADER_FILL
+            hc.font = Font(bold=True, size=10, color="111827")
+            hc.alignment = Alignment(horizontal="center", vertical="center")
+            hc.border = _BORDER
+        ws_par.row_dimensions[par_row].height = 22
+        par_row += 1
+
+        slot_range = list(range(1, 9)) if shift == 1 else list(range(7, 14))
+        for d in range(5):
+            day_start = par_row
+            for slot_pos, s in enumerate(slot_range):
+                local_num = s if shift == 1 else (s - 7)
+                c_num = ws_par.cell(row=par_row, column=2, value=f"{local_num}.")
+                c_num.font = Font(bold=True, size=9, color="1F2937")
+                c_num.alignment = Alignment(horizontal="center", vertical="center")
+
+                for c_off, cls in enumerate(blk_classes):
+                    cell = ws_par.cell(row=par_row, column=3 + c_off)
+                    les = lessons_map.get((cls.name, d, s))
+                    if les:
+                        rooms_txt = f"{les.room_1}/{les.room_2}" if (les.is_split and les.room_2 and les.room_2 != les.room_1) else les.room_1
+                        cell.value = f"{les.subject}  {rooms_txt}".strip()
+                        cell.font = Font(size=9, bold=_is_vd_subject(les.subject), color="111827")
+                        if les.is_substituted:
+                            cell.fill = _WARN_FILL
+                        elif _is_vd_subject(les.subject):
+                            cell.fill = _VD_FILL
+                    else:
+                        cell.value = ""
+                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+                ws_par.row_dimensions[par_row].height = 20
+                is_last = slot_pos == len(slot_range) - 1
+                _apply_region_border(
+                    ws_par,
+                    par_row,
+                    par_row,
+                    2,
+                    total_blk_cols,
+                    bottom_side=_MED_DARK if is_last else None,
+                )
+                par_row += 1
+
+            day_end = par_row - 1
+            d_cell = ws_par.cell(row=day_start, column=1, value=DAY_NAMES_RU[d])
+            d_cell.font = Font(bold=True, size=9.5, color="1F2937")
+            d_cell.fill = _DAY_COL_FILL
+            d_cell.alignment = Alignment(horizontal="center", vertical="center", text_rotation=90)
+            for rr in range(day_start + 1, day_end + 1):
+                ws_par.cell(row=rr, column=1).fill = _DAY_COL_FILL
+            _safe_merge(ws_par, day_start, day_end, 1, 1)
+            _apply_region_border(ws_par, day_start, day_end, 1, 1, bottom_side=_MED_DARK)
+
+        par_row += 1  # Spacer row between parallel blocks
+
+    ws_par.column_dimensions["A"].width = 4.6
+    ws_par.column_dimensions["B"].width = 4.5
+    for cc in range(3, max_par_cols + 1):
+        ws_par.column_dimensions[get_column_letter(cc)].width = 16.5
+    _configure_landscape_print(ws_par)
 
     # Учителя
     ws_t = wb.create_sheet("Учителя")
@@ -506,6 +800,7 @@ def export_schedule_workbook(
             subj = l.subject if l.teacher_1 == t.name else (l.subject_2 or l.subject)
             ws_t.append([t.name, DAY_NAMES_RU[l.day], local_num, b.time_range if b else "", l.class_name, subj, room])
     _auto_fit_columns(ws_t)
+    _configure_landscape_print(ws_t, title_rows="1:1")
 
     # Кабинеты
     ws_r = wb.create_sheet("Кабинеты")
@@ -522,6 +817,7 @@ def export_schedule_workbook(
             subj = l.subject if l.room_1 == r.number else (l.subject_2 or l.subject)
             ws_r.append([r.number, r.floor, r.room_type, DAY_NAMES_RU[l.day], l.global_slot, l.class_name, subj, teacher])
     _auto_fit_columns(ws_r)
+    _configure_landscape_print(ws_r, title_rows="1:1")
 
     # Столовая
     ws_c = wb.create_sheet("Столовая")

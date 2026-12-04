@@ -13,7 +13,7 @@ def build_main_menu(user: BotUser, webapp_url: str | None = None) -> ReplyKeyboa
         rows.append([KeyboardButton(text="📱 Открыть приложение", web_app=WebAppInfo(url=webapp_url))])
     rows.extend([
         [KeyboardButton(text="📅 Сегодня"), KeyboardButton(text="📆 Завтра"), KeyboardButton(text="🗓 На неделю")],
-        [KeyboardButton(text="🔎 Классы / Учителя / Кабинеты")],
+        [KeyboardButton(text="🔎 Классы / Учителя / Кабинеты"), KeyboardButton(text="🏫 Вся школа")],
         [KeyboardButton(text="🔔 Звонки"), KeyboardButton(text="🍽 Столовая")],
     ])
     if user.role == "teacher" or user.teacher_name:

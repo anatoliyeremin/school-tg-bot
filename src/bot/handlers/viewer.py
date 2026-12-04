@@ -3,20 +3,23 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from aiogram import F, Router
+from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton, Message, WebAppInfo
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from src.bot.keyboards import build_day_selector, build_paginated_keyboard
 from src.bot.states import SearchStates
 from src.bot.widget_sender import send_widget_or_fallback
 from src.db.repository import SchoolRepository
-from src.domain.constants import DAY_NAMES_RU
+from src.domain.constants import DAY_NAMES_RU, DAY_SHORT_RU
 from src.domain.models import BotUser
+from src.services.excel_io import export_schedule_workbook
 from src.services.schedule_view import (
     date_to_weekday,
     format_class_day,
     format_class_week,
+    format_parallel_day,
     format_room_day,
     format_teacher_day,
     format_teacher_week,
@@ -152,7 +155,8 @@ async def msg_week(message: Message, bot_user: BotUser, repo: SchoolRepository) 
 @router.message(F.text == "🔎 Классы / Учителя / Кабинеты")
 async def msg_browse_menu(message: Message) -> None:
     kb = InlineKeyboardBuilder()
-    kb.button(text="🏫 По классу", callback_data="br:classes:0")
+    kb.button(text="🏫 Общее расписание всей школы", callback_data="sch:menu")
+    kb.button(text="🎒 По классу", callback_data="br:classes:0")
     kb.button(text="👩‍🏫 По учителю", callback_data="br:teachers:0")
     kb.button(text="🔎 Поиск учителя по имени", callback_data="br:search_teacher")
     kb.button(text="🚪 По кабинету", callback_data="br:rooms:0")
@@ -307,12 +311,122 @@ async def cb_view_room(call: CallbackQuery, repo: SchoolRepository) -> None:
 @router.callback_query(F.data == "br:menu")
 async def cb_back_browse(call: CallbackQuery) -> None:
     kb = InlineKeyboardBuilder()
-    kb.button(text="🏫 По классу", callback_data="br:classes:0")
+    kb.button(text="🏫 Общее расписание всей школы", callback_data="sch:menu")
+    kb.button(text="🎒 По классу", callback_data="br:classes:0")
     kb.button(text="👩‍🏫 По учителю", callback_data="br:teachers:0")
     kb.button(text="🔎 Поиск учителя по имени", callback_data="br:search_teacher")
     kb.button(text="🚪 По кабинету", callback_data="br:rooms:0")
     kb.adjust(1)
     await call.message.edit_text("Что вы хотите посмотреть?", reply_markup=kb.as_markup())
+    await call.answer()
+
+
+def _build_school_hub_markup(grades: list[int], default_day: int, webapp_url: str | None) -> InlineKeyboardBuilder:
+    kb = InlineKeyboardBuilder()
+    if webapp_url:
+        school_url = f"{webapp_url.rstrip('/')}/?mode=school"
+        kb.row(InlineKeyboardButton(text="📱 Открыть общую таблицу (Mini App)", web_app=WebAppInfo(url=school_url)))
+    kb.row(InlineKeyboardButton(text="📊 Скачать Excel всей школы (.xlsx)", callback_data="sch:xlsx"))
+    grade_btns = [
+        InlineKeyboardButton(text=f"{g} кл", callback_data=f"sch:grade:{g}:{default_day}")
+        for g in grades
+    ]
+    if grade_btns:
+        for i in range(0, len(grade_btns), 4):
+            kb.row(*grade_btns[i : i + 4])
+    return kb
+
+
+@router.message(F.text == "🏫 Вся школа")
+@router.message(Command("school"))
+async def msg_school_schedule(message: Message, repo: SchoolRepository, webapp_url: str | None = None) -> None:
+    classes = await repo.get_classes()
+    lessons = await repo.get_master_schedule()
+    if not classes or not lessons:
+        await message.answer(
+            "Общее расписание еще не составлено. Завуч может запустить генерацию в разделе «🚀 Сгенерировать сетку»."
+        )
+        return
+    grades = sorted({c.grade for c in classes})
+    default_day = min(4, date.today().weekday())
+    kb = _build_school_hub_markup(grades, default_day, webapp_url)
+    await message.answer(
+        "🏫 <b>Общее расписание всей школы</b>\n\n"
+        "<blockquote>"
+        "• Интерактивная матрица всех классов в Mini App\n"
+        "• Красивая таблица Excel (листы <code>1 смена</code>, <code>2 смена</code> и <code>По параллелям</code>)\n"
+        "• Быстрый просмотр любой параллели прямо в чате"
+        "</blockquote>\n\n"
+        "Выберите формат или параллель:",
+        reply_markup=kb.as_markup(),
+    )
+
+
+@router.callback_query(F.data == "sch:menu")
+async def cb_school_hub(call: CallbackQuery, repo: SchoolRepository, webapp_url: str | None = None) -> None:
+    classes = await repo.get_classes()
+    lessons = await repo.get_master_schedule()
+    if not classes or not lessons:
+        await call.answer("Расписание еще не составлено", show_alert=True)
+        return
+    grades = sorted({c.grade for c in classes})
+    default_day = min(4, date.today().weekday())
+    kb = _build_school_hub_markup(grades, default_day, webapp_url)
+    kb.row(InlineKeyboardButton(text="🔙 Назад", callback_data="br:menu"))
+    await call.message.edit_text(
+        "🏫 <b>Общее расписание всей школы</b>\n\nВыберите таблицу, параллель или скачайте Excel:",
+        reply_markup=kb.as_markup(),
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data == "sch:xlsx")
+async def cb_school_xlsx(call: CallbackQuery, repo: SchoolRepository) -> None:
+    lessons = await repo.get_master_schedule()
+    if not lessons:
+        await call.answer("Расписание еще не составлено", show_alert=True)
+        return
+    classes = await repo.get_classes()
+    teachers = await repo.get_teachers()
+    rooms = await repo.get_rooms()
+    canteen = await repo.get_canteen_schedule()
+    xlsx_bytes = export_schedule_workbook(lessons, classes, teachers, rooms, canteen)
+    await call.message.answer_document(
+        BufferedInputFile(xlsx_bytes, filename="raspisanie_vsey_shkoly.xlsx"),
+        caption="📊 Общее расписание всей школы (1 смена, 2 смена, по параллелям, учителя, кабинеты, столовая, звонки).",
+    )
+    await call.answer("Файл сформирован")
+
+
+@router.callback_query(F.data.startswith("sch:grade:"))
+async def cb_school_parallel_day(call: CallbackQuery, repo: SchoolRepository) -> None:
+    parts = call.data.split(":")
+    grade = int(parts[2])
+    day = int(parts[3])
+    classes = await repo.get_classes()
+    lessons = await repo.get_master_schedule()
+    if not lessons:
+        await call.answer("Расписание еще не составлено", show_alert=True)
+        return
+    from src.domain.bells import get_day_bells
+
+    text = format_parallel_day(grade, day, lessons, get_day_bells(day), classes)
+    kb = InlineKeyboardBuilder()
+    for d_idx, d_short in enumerate(DAY_SHORT_RU):
+        lbl = f"• {d_short} •" if d_idx == day else d_short
+        kb.button(text=lbl, callback_data=f"sch:grade:{grade}:{d_idx}")
+    kb.adjust(5)
+    kb.row(
+        InlineKeyboardButton(text="📊 Excel", callback_data="sch:xlsx"),
+        InlineKeyboardButton(text="🔙 Все параллели", callback_data="sch:menu"),
+    )
+    chunks = split_telegram_text(text)
+    if len(chunks) == 1:
+        await call.message.edit_text(chunks[0], reply_markup=kb.as_markup())
+    else:
+        for ch in chunks[:-1]:
+            await call.message.answer(ch)
+        await call.message.answer(chunks[-1], reply_markup=kb.as_markup())
     await call.answer()
 
 

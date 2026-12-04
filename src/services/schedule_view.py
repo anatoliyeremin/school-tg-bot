@@ -509,3 +509,56 @@ def format_substitutions_text(date_str: str, overrides: list[DailyOverride], abs
                     )
         blocks.append("<blockquote>" + "\n".join(rows) + "</blockquote>")
     return "\n\n".join(blocks)
+
+
+def format_parallel_day(
+    grade: int,
+    day: int,
+    lessons: list[ScheduledLesson],
+    bells_map: dict[int, BellSlot],
+    classes: list[SchoolClass],
+    *,
+    date_label: str | None = None,
+) -> str:
+    """Format whole-parallel timetable for one day (with collapsible blockquotes per class)."""
+    shift = get_shift_for_grade(grade)
+    day_title = f"{DAY_NAMES_RU[day]}" + (f" · <code>{_esc(date_label)}</code>" if date_label else "")
+    grade_classes = sorted([c for c in classes if c.grade == grade], key=lambda c: c.name)
+    blocks: list[str] = [f"🏫 <b>Параллель {grade} классов</b>  <i>({shift} смена)</i>\n📅 {day_title}"]
+    if not grade_classes:
+        blocks.append("<blockquote>В этой параллели нет классов.</blockquote>")
+        return "\n\n".join(blocks)
+
+    for cls in grade_classes:
+        c_lessons = sorted(
+            [l for l in lessons if l.class_name == cls.name and l.day == day],
+            key=lambda l: l.global_slot,
+        )
+        rows = [f"<b>Класс <code>{_esc(cls.name)}</code></b> <i>({len(c_lessons)} ур.)</i>"]
+        if not c_lessons:
+            rows.append("— уроков нет")
+        for les in c_lessons:
+            local_num = global_to_shift_lesson(les.global_slot, shift)
+            b = bells_map.get(les.global_slot)
+            t_str = _esc(b.time_range) if b else ""
+            room = (
+                f"{les.room_1}/{les.room_2}"
+                if (les.is_split and les.room_2 and les.room_2 != les.room_1)
+                else les.room_1
+            )
+            teacher = (
+                f"{les.teacher_1.split()[0]} / {les.teacher_2.split()[0]}"
+                if (les.is_split and les.teacher_2)
+                else les.teacher_1
+            )
+            badge = (
+                f"  ⚠️ <i>{_esc(les.substitution_note)}</i>"
+                if les.is_substituted and les.substitution_note
+                else ("  ⚠️" if les.is_substituted else "")
+            )
+            rows.append(
+                f"<b>{local_num}.</b> <code>{t_str}</code>  <b>{_esc(les.subject)}</b> · "
+                f"<i>{_esc(teacher)}</i> · каб. <code>{_esc(room)}</code>{badge}"
+            )
+        blocks.append("<blockquote expandable>" + "\n".join(rows) + "</blockquote>")
+    return "\n\n".join(blocks)
