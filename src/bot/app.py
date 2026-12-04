@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+import logging
+
+from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import MenuButtonWebApp, WebAppInfo
+from aiohttp import web
+
+from src.bot.handlers import admin_data, admin_ops, admin_solver, common, viewer, widgets
+from src.bot.middlewares import ContextMiddleware
+from src.config import Config
+from src.data.school_seed import build_seed_data
+from src.db.repository import SchoolRepository
+from src.webapp.server import create_webapp
+from src.webapp.tunnel import start_auto_tunnel, stop_tunnel
+
+
+async def ensure_initial_seed(repo: SchoolRepository, config: Config) -> bool:
+    """Populate demo school data on first run if AUTO_SEED_DEMO is enabled and DB is empty."""
+    if not config.auto_seed_demo:
+        return False
+    existing_classes = await repo.get_classes()
+    if existing_classes:
+        return False
+    classes, rooms, teachers, curriculum = build_seed_data()
+    await repo.replace_school_data(classes, rooms, teachers, curriculum)
+    logging.info("Автозагрузка демо-базы: %d классов, %d кабинетов, %d учителей.", len(classes), len(rooms), len(teachers))
+    return True
+
+
+def create_dispatcher(repo: SchoolRepository, config: Config, webapp_url: str | None = None) -> Dispatcher:
+    dp = Dispatcher(storage=MemoryStorage())
+    dp.update.middleware(ContextMiddleware(repo, config, webapp_url=webapp_url))
+
+    dp.include_router(common.router)
+    dp.include_router(admin_data.router)
+    dp.include_router(admin_solver.router)
+    dp.include_router(admin_ops.router)
+    dp.include_router(viewer.router)
+    dp.include_router(widgets.router)
+    return dp
+
+
+async def run_bot(config: Config | None = None) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    cfg = config or Config.from_env()
+    if not cfg.bot_token or cfg.bot_token == "your_telegram_bot_token_here":
+        raise RuntimeError("Укажите действительный BOT_TOKEN в файле .env (см. .env.example).")
+
+    repo = SchoolRepository(cfg.db_path)
+    await repo.init_db()
+    await ensure_initial_seed(repo, cfg)
+
+    # Start embedded Mini App web server
+    webapp = create_webapp(repo, cfg)
+    runner = web.AppRunner(webapp)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", cfg.webapp_port)
+    await site.start()
+    logging.info("Локальный сервер Mini App запущен на http://127.0.0.1:%d", cfg.webapp_port)
+
+    tunnel_proc = None
+    webapp_url = cfg.webapp_url
+    if not webapp_url:
+        tunnel_proc, webapp_url = await start_auto_tunnel(cfg.webapp_port)
+
+    bot = Bot(token=cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    dp = create_dispatcher(repo, cfg, webapp_url=webapp_url)
+
+    try:
+        if webapp_url:
+            logging.info("Telegram Mini App URL активен: %s", webapp_url)
+            try:
+                await bot.set_chat_menu_button(
+                    menu_button=MenuButtonWebApp(text="📱 Расписание", web_app=WebAppInfo(url=webapp_url))
+                )
+            except Exception as exc:
+                logging.warning("Не удалось обновить MenuButtonWebApp: %s", exc)
+        else:
+            logging.warning("Mini App URL не задан и cloudflared недоступен — работают текстовые HTML-карточки.")
+
+        logging.info("Запуск school-tg-bot...")
+        await dp.start_polling(bot)
+    finally:
+        await stop_tunnel(tunnel_proc)
+        await runner.cleanup()

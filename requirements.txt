@@ -1,0 +1,10 @@
+aiogram>=3.13
+aiohttp>=3.9
+ortools>=9.11
+openpyxl>=3.1
+aiosqlite>=0.20
+pydantic>=2.9
+python-dotenv>=1.0
+certifi>=2024.0
+pytest>=8.0
+pytest-asyncio>=0.24

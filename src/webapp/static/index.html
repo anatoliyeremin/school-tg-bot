@@ -1,0 +1,1698 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+  <title>Школьное расписание</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg-page: var(--tg-theme-secondary-bg-color, #f2f2f7);
+      --bg-card: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, #ffffff));
+      --bg-elevated: var(--tg-theme-bg-color, #ffffff);
+      --bg-subtle: rgba(118, 118, 128, 0.12);
+      --text: var(--tg-theme-text-color, #000000);
+      --subtitle: var(--tg-theme-subtitle-text-color, var(--tg-theme-hint-color, #8e8e93));
+      --section-hdr: var(--tg-theme-section-header-text-color, var(--tg-theme-hint-color, #6d6d72));
+      --accent: var(--tg-theme-accent-text-color, var(--tg-theme-button-color, #2481cc));
+      --btn: var(--tg-theme-button-color, #2481cc);
+      --btntxt: var(--tg-theme-button-text-color, #ffffff);
+      --danger: var(--tg-theme-destructive-text-color, #ff3b30);
+      --sep: var(--tg-theme-section-separator-color, rgba(60, 60, 67, 0.16));
+      --warn: #d97706;
+      --warn-bg: rgba(245, 158, 11, 0.14);
+      --accent-soft: rgba(36, 129, 204, 0.11);
+      --nav-bg: rgba(255, 255, 255, 0.84);
+      --radius-lg: 14px;
+      --radius-md: 11px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg-page: var(--tg-theme-secondary-bg-color, #1c1c1e);
+        --bg-card: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, #2c2c2e));
+        --bg-elevated: var(--tg-theme-bg-color, #1c1c1e);
+        --bg-subtle: rgba(118, 118, 128, 0.24);
+        --text: var(--tg-theme-text-color, #ffffff);
+        --subtitle: var(--tg-theme-subtitle-text-color, var(--tg-theme-hint-color, #98989f));
+        --section-hdr: var(--tg-theme-section-header-text-color, var(--tg-theme-hint-color, #8e8e93));
+        --sep: var(--tg-theme-section-separator-color, rgba(84, 84, 88, 0.45));
+        --warn: #fbbf24;
+        --warn-bg: rgba(251, 191, 36, 0.16);
+        --accent-soft: rgba(59, 130, 246, 0.18);
+        --nav-bg: rgba(28, 28, 30, 0.84);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg-page);
+      color: var(--text);
+      font-size: 15px;
+      line-height: 1.38;
+      -webkit-font-smoothing: antialiased;
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 25;
+      background: var(--bg-page);
+      padding: 12px 16px 8px;
+      max-width: 560px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .topbar-title {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .user-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--bg-card);
+      color: var(--subtitle);
+      font-size: 12px;
+      font-weight: 600;
+      max-width: 52%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      border: 0.5px solid var(--sep);
+    }
+
+    .wrap {
+      max-width: 560px;
+      margin: 0 auto;
+      padding: 4px 16px 16px;
+    }
+
+    .seg {
+      display: flex;
+      gap: 2px;
+      background: var(--bg-subtle);
+      padding: 3px;
+      border-radius: var(--radius-md);
+      margin-bottom: 12px;
+    }
+
+    .seg button {
+      flex: 1;
+      border: 0;
+      border-radius: 8px;
+      padding: 7px 6px;
+      font-size: 13px;
+      font-weight: 600;
+      background: transparent;
+      color: var(--subtitle);
+      cursor: pointer;
+      transition: background 0.16s ease, color 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .seg button.on {
+      background: var(--bg-card);
+      color: var(--text);
+    }
+
+    .select-wrap {
+      position: relative;
+      margin-bottom: 8px;
+    }
+
+    .hig-select {
+      width: 100%;
+      height: 48px;
+      border: 0.5px solid var(--sep);
+      border-radius: var(--radius-lg);
+      padding: 0 42px 0 15px;
+      background: var(--bg-card);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 16px;
+      font-weight: 600;
+      appearance: none;
+      -webkit-appearance: none;
+      outline: none;
+      cursor: pointer;
+    }
+
+    .hig-select:focus {
+      border-color: var(--accent);
+    }
+
+    .select-chevron {
+      position: absolute;
+      right: 14px;
+      top: 50%;
+      transform: translateY(-50%);
+      pointer-events: none;
+      color: var(--subtitle);
+      display: flex;
+      align-items: center;
+    }
+
+    .search-wrap {
+      position: relative;
+      margin-bottom: 8px;
+    }
+
+    .search-icon {
+      position: absolute;
+      left: 13px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--subtitle);
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+    }
+
+    .search {
+      width: 100%;
+      height: 44px;
+      border: 0.5px solid var(--sep);
+      border-radius: var(--radius-lg);
+      padding: 0 38px 0 38px;
+      background: var(--bg-card);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 15px;
+      outline: none;
+    }
+
+    .search::placeholder {
+      color: var(--subtitle);
+    }
+
+    .search:focus {
+      border-color: var(--accent);
+    }
+
+    .search-clear {
+      position: absolute;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      border: 0;
+      background: var(--bg-subtle);
+      color: var(--subtitle);
+      border-radius: 999px;
+      width: 22px;
+      height: 22px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      display: none;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 2px 4px 12px;
+      font-size: 13px;
+      color: var(--subtitle);
+    }
+
+    .warn-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--warn-bg);
+      color: var(--warn);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .days {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 6px;
+      background: var(--bg-card);
+      border: 0.5px solid var(--sep);
+      border-radius: var(--radius-lg);
+      padding: 5px;
+      margin-bottom: 14px;
+    }
+
+    .day-btn {
+      position: relative;
+      border: 0;
+      border-radius: 10px;
+      padding: 7px 2px 8px;
+      background: transparent;
+      color: var(--subtitle);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      transition: background 0.16s ease, color 0.16s ease;
+    }
+
+    .day-btn .d-name {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .day-btn .d-cnt {
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      opacity: 0.78;
+    }
+
+    .day-btn.today:not(.on) .d-name {
+      color: var(--accent);
+    }
+
+    .day-btn.today::after {
+      content: "";
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: currentColor;
+      position: absolute;
+      top: 4px;
+      right: 6px;
+      opacity: 0.7;
+    }
+
+    .day-btn.on {
+      background: var(--btn);
+      color: var(--btntxt);
+    }
+
+    .section-hdr {
+      color: var(--section-hdr);
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+      padding: 4px 12px 7px;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border-radius: var(--radius-lg);
+      border: 0.5px solid var(--sep);
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+
+    .lesson-row {
+      position: relative;
+      transition: opacity 0.18s ease, background 0.18s ease;
+    }
+
+    .lesson-row:not(:last-child)::after {
+      content: "";
+      position: absolute;
+      left: 72px;
+      right: 0;
+      bottom: 0;
+      height: 0.5px;
+      background: var(--sep);
+    }
+
+    .lesson-row.past {
+      opacity: 0.56;
+    }
+
+    .lesson-row.now {
+      background: var(--accent-soft);
+    }
+
+    .lesson-main {
+      width: 100%;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      text-align: left;
+      font-family: inherit;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+    }
+
+    .time-col {
+      width: 46px;
+      flex: 0 0 46px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 1px;
+    }
+
+    .t-start {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.2;
+    }
+
+    .t-end {
+      font-size: 11px;
+      color: var(--subtitle);
+      line-height: 1.2;
+    }
+
+    .t-slot {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--subtitle);
+      margin-top: 2px;
+    }
+
+    .cat-bar {
+      width: 3px;
+      align-self: stretch;
+      min-height: 32px;
+      border-radius: 3px;
+      flex: 0 0 3px;
+    }
+
+    .les-mid {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .les-title-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .les-subj {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.15px;
+      color: var(--text);
+    }
+
+    .now-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex: 0 0 auto;
+    }
+
+    .les-sub {
+      font-size: 13px;
+      color: var(--subtitle);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .split-line {
+      font-size: 13px;
+      color: var(--subtitle);
+      margin-top: 2px;
+      display: flex;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .room-pill {
+      flex: 0 0 auto;
+      padding: 4px 9px;
+      border-radius: 8px;
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .cls-tag {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .les-drawer {
+      padding: 0 14px 12px 75px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .drawer-note {
+      font-size: 12px;
+      color: var(--warn);
+      font-weight: 500;
+    }
+
+    .drawer-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .jump-btn {
+      border: 0.5px solid var(--sep);
+      background: var(--bg-page);
+      color: var(--accent);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .tch-list {
+      max-height: 220px;
+      overflow-y: auto;
+      margin-bottom: 10px;
+    }
+
+    .tch-row {
+      width: 100%;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      text-align: left;
+      font-family: inherit;
+      padding: 10px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+      position: relative;
+    }
+
+    .tch-row:not(:last-child)::after {
+      content: "";
+      position: absolute;
+      left: 14px;
+      right: 0;
+      bottom: 0;
+      height: 0.5px;
+      background: var(--sep);
+    }
+
+    .tch-row.on {
+      background: var(--accent-soft);
+    }
+
+    .tch-name {
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .tch-subj {
+      font-size: 12px;
+      color: var(--subtitle);
+      margin-top: 1px;
+    }
+
+    .empty {
+      background: var(--bg-card);
+      border: 0.5px solid var(--sep);
+      border-radius: var(--radius-lg);
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--subtitle);
+      font-size: 14px;
+      margin-bottom: 14px;
+    }
+
+    /* Bells & Canteen rows */
+    .simple-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 15px;
+      position: relative;
+    }
+
+    .simple-row:not(:last-child)::after {
+      content: "";
+      position: absolute;
+      left: 15px;
+      right: 0;
+      bottom: 0;
+      height: 0.5px;
+      background: var(--sep);
+    }
+
+    .bell-slot {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--subtitle);
+      min-width: 68px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .bell-time {
+      flex: 1;
+      font-size: 15px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .chip {
+      padding: 4px 9px;
+      border-radius: 8px;
+      background: var(--bg-subtle);
+      font-size: 12px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Admin & Subs Controls */
+    .btn {
+      border: 0;
+      border-radius: 10px;
+      padding: 9px 13px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      background: var(--btn);
+      color: var(--btntxt);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .btn.sec {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
+
+    .btn.danger {
+      background: rgba(255, 59, 48, 0.14);
+      color: var(--danger);
+    }
+
+    .picker-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      max-height: 220px;
+      overflow-y: auto;
+      padding-top: 8px;
+    }
+
+    .pick-item {
+      border: 0.5px solid var(--sep);
+      border-radius: 10px;
+      padding: 8px 10px;
+      text-align: left;
+      background: var(--bg-page);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .pick-item.on {
+      background: rgba(255, 59, 48, 0.14);
+      border-color: var(--danger);
+      color: var(--danger);
+    }
+
+    .grid2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .stat-card {
+      background: var(--bg-card);
+      border: 0.5px solid var(--sep);
+      border-radius: var(--radius-lg);
+      padding: 13px 15px;
+    }
+
+    .stat-val {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.4px;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat-lbl {
+      font-size: 12px;
+      color: var(--subtitle);
+      margin-top: 2px;
+    }
+
+    /* iOS Switch */
+    .ios-switch {
+      position: relative;
+      width: 48px;
+      height: 28px;
+      border-radius: 999px;
+      border: 0;
+      background: var(--bg-subtle);
+      cursor: pointer;
+      transition: background 0.2s ease;
+      flex: 0 0 auto;
+    }
+
+    .ios-switch.on {
+      background: #34c759;
+    }
+
+    .ios-switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+      transition: transform 0.2s ease;
+    }
+
+    .ios-switch.on::after {
+      transform: translateX(20px);
+    }
+
+    .stepper {
+      display: inline-flex;
+      align-items: center;
+      background: var(--bg-subtle);
+      border-radius: 9px;
+      overflow: hidden;
+    }
+
+    .stepper button {
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      width: 34px;
+      height: 30px;
+      font-size: 17px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .stepper span {
+      padding: 0 8px;
+      font-size: 13px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .nav {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 30;
+      background: var(--nav-bg);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-top: 0.5px solid var(--sep);
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      padding: 7px 6px calc(7px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .nav button {
+      border: 0;
+      background: transparent;
+      color: var(--subtitle);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      font-family: inherit;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 2px;
+    }
+
+    .nav button.on {
+      color: var(--accent);
+    }
+
+    .toast {
+      position: fixed;
+      top: calc(14px + env(safe-area-inset-top, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 50;
+      background: rgba(28, 28, 30, 0.92);
+      color: #ffffff;
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      display: none;
+      backdrop-filter: blur(10px);
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <h1 class="topbar-title" id="pageTitle">Расписание</h1>
+    <span class="user-pill" id="userBadge">Загрузка…</span>
+  </header>
+
+  <div class="toast" id="toast"></div>
+  <main class="wrap" id="app"><div class="empty">Загрузка данных…</div></main>
+
+  <nav class="nav" id="nav">
+    <button data-tab="sched" class="on">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+      <span>Расписание</span>
+    </button>
+    <button data-tab="bells">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+      <span>Звонки</span>
+    </button>
+    <button data-tab="subs">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+      <span>Замены</span>
+    </button>
+    <button data-tab="admin">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+      <span>Панель</span>
+    </button>
+  </nav>
+
+<script>
+const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+if (tg) {
+  try { tg.ready(); tg.expand(); } catch (_) {}
+  try { tg.setHeaderColor('secondary_bg_color'); tg.setBackgroundColor('secondary_bg_color'); } catch (_) {}
+}
+
+const haptic = () => {
+  try { tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged(); } catch (_) {}
+};
+
+const storeGet = k => {
+  try { return window.localStorage ? window.localStorage.getItem(k) : null; } catch (_) { return null; }
+};
+const storeSet = (k, v) => {
+  try { if (window.localStorage) window.localStorage.setItem(k, v); } catch (_) {}
+};
+
+const E = s => String(s ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
+
+const CHEVRON_SVG = `<span class="select-chevron"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>`;
+const SEARCH_SVG = `<span class="search-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>`;
+
+function colorForSubject(subj) {
+  const s = (subj || '').toLowerCase();
+  if (s.includes('разговор') || s.includes('вд')) return '#f59e0b';
+  if (s.includes('матем') || s.includes('мат(') || s.includes('алгеб') || s.includes('геомет') || s.includes('вероят')) return '#3b82f6';
+  if (s.includes('рус') || s.includes('литерат')) return '#ec4899';
+  if (s.includes('ин.яз') || s.includes('англ')) return '#8b5cf6';
+  if (s.includes('истор') || s.includes('обществ')) return '#a855f7';
+  if (s.includes('физик') || s.includes('хим') || s.includes('биолог') || s.includes('географ')) return '#10b981';
+  if (s.includes('информ') || s.includes('программ')) return '#06b6d4';
+  if (s.includes('ф/к') || s.includes('физкульт') || s.includes('труд') || s.includes('обзр') || s.includes('музык') || s.includes('изо')) return '#f97316';
+  return '#64748b';
+}
+
+function splitTimeRange(str) {
+  const parts = String(str || '').split(/[–—-]/).map(x => x.trim());
+  if (parts.length >= 2) return [parts[0], parts[1]];
+  return [str || '', ''];
+}
+
+function parseMinutes(hhmm) {
+  const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})$/);
+  return m ? (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) : null;
+}
+
+function lessonTimeState(timeStr, dayIdx) {
+  const now = new Date();
+  const realDay = (now.getDay() + 6) % 7;
+  if (dayIdx !== realDay || realDay > 4) return '';
+  const [st, en] = splitTimeRange(timeStr);
+  const sMin = parseMinutes(st);
+  const eMin = parseMinutes(en);
+  if (sMin === null || eMin === null) return '';
+  const curMin = now.getHours() * 60 + now.getMinutes();
+  if (curMin >= sMin && curMin < eMin) return 'now';
+  if (curMin >= eMin) return 'past';
+  return '';
+}
+
+const realTodayIdx = (() => {
+  const d = (new Date().getDay() + 6) % 7;
+  return d <= 4 ? d : -1;
+})();
+
+const S = {
+  tab: 'sched',
+  boot: null,
+  mode: 'class',
+  query: '',
+  selectedClass: '',
+  selectedTeacher: '',
+  selectedRoom: '',
+  selectedDay: Math.min(4, Math.max(0, (new Date().getDay() + 6) % 7)),
+  selectedDate: '',
+  schedData: null,
+  expandedIdx: -1,
+  bellsTab: 's1',
+  canteenShift: 1,
+  bellsData: null,
+  subsData: null,
+  subsShift: 0,
+  showTeacherPicker: false,
+  absentQuery: '',
+};
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { el.style.display = 'none'; }, 2200);
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ 'X-Pinggy-No-Screen': '1' }, opts.headers || {});
+  if (tg && tg.initData) headers['X-Telegram-Init-Data'] = tg.initData;
+  if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+async function loadBootstrap() {
+  S.boot = await api('/api/bootstrap');
+  const u = S.boot.user || {};
+  const badge = document.getElementById('userBadge');
+  if (u.is_admin) badge.textContent = 'Админ';
+  else if (u.role === 'teacher' && u.teacher_name) badge.textContent = u.teacher_name;
+  else if (u.class_name) badge.textContent = u.class_name;
+  else badge.textContent = 'Просмотр';
+
+  if (!S.selectedDate && S.boot.dates.length) S.selectedDate = S.boot.dates[0];
+
+  const savedClass = storeGet('st_class');
+  const savedTeacher = storeGet('st_teacher');
+  const savedRoom = storeGet('st_room');
+  const savedMode = storeGet('st_mode');
+
+  if (!S.selectedClass) {
+    if (savedClass && S.boot.classes.some(c => c.name === savedClass)) {
+      S.selectedClass = savedClass;
+    } else if (u.class_name && S.boot.classes.some(c => c.name === u.class_name)) {
+      S.selectedClass = u.class_name;
+    } else if (S.boot.classes[0]) {
+      S.selectedClass = S.boot.classes[0].name;
+    }
+  }
+
+  if (!S.selectedTeacher) {
+    if (u.teacher_name && S.boot.teachers.some(t => t.name === u.teacher_name)) {
+      S.selectedTeacher = u.teacher_name;
+    } else if (savedTeacher && S.boot.teachers.some(t => t.name === savedTeacher)) {
+      S.selectedTeacher = savedTeacher;
+    } else if (S.boot.teachers[0]) {
+      S.selectedTeacher = S.boot.teachers[0].name;
+    }
+  }
+
+  if (!S.selectedRoom) {
+    if (savedRoom && S.boot.rooms.some(r => r.number === savedRoom)) {
+      S.selectedRoom = savedRoom;
+    } else if (S.boot.rooms[0]) {
+      S.selectedRoom = S.boot.rooms[0].number;
+    }
+  }
+
+  if (savedMode && ['class', 'teacher', 'room'].includes(savedMode)) {
+    S.mode = savedMode;
+  } else if (u.role === 'teacher' && u.teacher_name) {
+    S.mode = 'teacher';
+  }
+}
+
+async function loadCurrentSchedule() {
+  S.expandedIdx = -1;
+  if (S.mode === 'class' && S.selectedClass) {
+    S.schedData = await api(`/api/schedule/class?name=${encodeURIComponent(S.selectedClass)}&date=${encodeURIComponent(S.selectedDate)}`);
+  } else if (S.mode === 'teacher' && S.selectedTeacher) {
+    S.schedData = await api(`/api/schedule/teacher?name=${encodeURIComponent(S.selectedTeacher)}&date=${encodeURIComponent(S.selectedDate)}`);
+  } else if (S.mode === 'room' && S.selectedRoom) {
+    S.schedData = await api(`/api/schedule/room?number=${encodeURIComponent(S.selectedRoom)}&day=${S.selectedDay}`);
+  } else {
+    S.schedData = null;
+  }
+}
+
+async function loadBells() {
+  S.bellsData = await api(`/api/bells?date=${encodeURIComponent(S.selectedDate)}`);
+  if (S.bellsData.shortened && S.bellsTab === 's1') S.bellsTab = 'short';
+}
+
+async function loadSubs() {
+  S.subsData = await api(`/api/substitutions?date=${encodeURIComponent(S.selectedDate)}`);
+}
+
+function buildSelectorHtml() {
+  const b = S.boot;
+  if (S.mode === 'class') {
+    const byGrade = new Map();
+    b.classes.forEach(c => {
+      if (!byGrade.has(c.grade)) byGrade.set(c.grade, []);
+      byGrade.get(c.grade).push(c);
+    });
+    const grades = Array.from(byGrade.keys()).sort((a, b2) => a - b2);
+    const groupsHtml = grades.map(g => {
+      const list = byGrade.get(g);
+      const shift = list[0] ? list[0].shift : '';
+      const opts = list.map(c =>
+        `<option value="${E(c.name)}"${S.selectedClass === c.name ? ' selected' : ''}>${E(c.name)} класс</option>`
+      ).join('');
+      return `<optgroup label="${g} класс · ${shift} смена">${opts}</optgroup>`;
+    }).join('');
+    return `
+      <div class="select-wrap">
+        <select id="classSelect" class="hig-select" aria-label="Выбор класса">${groupsHtml}</select>
+        ${CHEVRON_SVG}
+      </div>`;
+  }
+
+  if (S.mode === 'teacher') {
+    const q = S.query.trim().toLowerCase();
+    if (!q) {
+      const sorted = [...b.teachers].sort((x, y) => x.name.localeCompare(y.name, 'ru'));
+      const opts = sorted.map(t => {
+        const subTxt = (t.subjects || []).slice(0, 2).join(', ');
+        const lbl = subTxt ? `${t.name} · ${subTxt}` : t.name;
+        return `<option value="${E(t.name)}"${S.selectedTeacher === t.name ? ' selected' : ''}>${E(lbl)}</option>`;
+      }).join('');
+      return `
+        <div class="select-wrap">
+          <select id="teacherSelect" class="hig-select" aria-label="Выбор учителя">${opts}</select>
+          ${CHEVRON_SVG}
+        </div>`;
+    }
+    const matches = b.teachers.filter(t =>
+      t.name.toLowerCase().includes(q) || (t.subjects || []).some(s => s.toLowerCase().includes(q))
+    );
+    if (!matches.length) {
+      return `<div class="empty" style="padding:16px;margin-bottom:10px">Учитель «${E(S.query)}» не найден</div>`;
+    }
+    return `<div class="card tch-list">${matches.slice(0, 20).map(t => `
+      <button class="tch-row${S.selectedTeacher === t.name ? ' on' : ''}" data-pick-teacher="${E(t.name)}">
+        <div>
+          <div class="tch-name">${E(t.name)}</div>
+          <div class="tch-subj">${E((t.subjects || []).join(', '))}</div>
+        </div>
+        ${t.home_room ? `<span class="room-pill">каб. ${E(t.home_room)}</span>` : ''}
+      </button>`).join('')}</div>`;
+  }
+
+  const byFloor = new Map();
+  b.rooms.forEach(r => {
+    const fl = r.floor || 1;
+    if (!byFloor.has(fl)) byFloor.set(fl, []);
+    byFloor.get(fl).push(r);
+  });
+  const floors = Array.from(byFloor.keys()).sort((a, b2) => a - b2);
+  const floorOpts = floors.map(fl => {
+    const opts = byFloor.get(fl).map(r => {
+      const desc = r.description ? ` · ${r.description}` : '';
+      return `<option value="${E(r.number)}"${S.selectedRoom === r.number ? ' selected' : ''}>каб. ${E(r.number)}${E(desc)}</option>`;
+    }).join('');
+    return `<optgroup label="${fl} этаж">${opts}</optgroup>`;
+  }).join('');
+  return `
+    <div class="select-wrap">
+      <select id="roomSelect" class="hig-select" aria-label="Выбор кабинета">${floorOpts}</select>
+      ${CHEVRON_SVG}
+    </div>`;
+}
+
+function buildMetaStripHtml() {
+  const d = S.schedData;
+  if (!d) return '';
+  if (S.mode === 'class') {
+    const parts = [`${d.class.shift} смена`, `до ${d.class.max_lessons_per_day} ур.`];
+    if (d.canteen) parts.push(`Столовая: ${d.canteen.break_number} перем., ст. ${d.canteen.table_number}`);
+    const warn = (d.shortened && d.effective_day === S.selectedDay)
+      ? `<span class="warn-pill">Сокращённый день · ${d.shortened.lesson_minutes} мин</span>`
+      : '';
+    return `<div class="meta-strip"><span>${E(parts.join(' · '))}</span>${warn}</div>`;
+  }
+  if (S.mode === 'teacher') {
+    const parts = [`${d.total_hours} ч/нед`];
+    if (d.teacher.home_room) parts.push(`каб. ${d.teacher.home_room}`);
+    if ((d.teacher.subjects || []).length) parts.push(d.teacher.subjects.slice(0, 2).join(', '));
+    return `<div class="meta-strip"><span>${E(parts.join(' · '))}</span></div>`;
+  }
+  const roomObj = S.boot.rooms.find(r => r.number === S.selectedRoom);
+  if (!roomObj) return '';
+  const parts = [`${roomObj.floor} этаж`];
+  if (roomObj.description) parts.push(roomObj.description);
+  return `<div class="meta-strip"><span>${E(parts.join(' · '))}</span></div>`;
+}
+
+function buildLessonActionsHtml(l) {
+  const btns = [];
+  if (S.mode === 'class') {
+    if (l.teacher_1) btns.push(`<button class="jump-btn" data-jump-teacher="${E(l.teacher_1)}">${E(l.teacher_1)} →</button>`);
+    if (l.room_1) btns.push(`<button class="jump-btn" data-jump-room="${E(l.room_1)}">Каб. ${E(l.room_1)} →</button>`);
+    if (l.is_split && l.teacher_2) btns.push(`<button class="jump-btn" data-jump-teacher="${E(l.teacher_2)}">${E(l.teacher_2)} →</button>`);
+    if (l.is_split && l.room_2 && l.room_2 !== l.room_1) btns.push(`<button class="jump-btn" data-jump-room="${E(l.room_2)}">Каб. ${E(l.room_2)} →</button>`);
+  } else {
+    if (l.class_name) btns.push(`<button class="jump-btn" data-jump-class="${E(l.class_name)}">Класс ${E(l.class_name)} →</button>`);
+    if (S.mode === 'room' && l.teacher) btns.push(`<button class="jump-btn" data-jump-teacher="${E(l.teacher)}">${E(l.teacher)} →</button>`);
+    if (S.mode === 'teacher' && l.room) btns.push(`<button class="jump-btn" data-jump-room="${E(l.room)}">Каб. ${E(l.room)} →</button>`);
+  }
+  return btns.join('');
+}
+
+function buildSchedBodyHtml() {
+  const b = S.boot;
+  const d = S.schedData;
+  const dayCounts = (d && d.days) ? d.days.map(x => x.lessons.length) : null;
+
+  const dayBtns = `<div class="days">${b.day_short.map((n, i) => {
+    const cnt = dayCounts ? `<span class="d-cnt">${dayCounts[i]} ур.</span>` : '';
+    const isToday = i === realTodayIdx ? ' today' : '';
+    const isOn = S.selectedDay === i ? ' on' : '';
+    return `<button class="day-btn${isToday}${isOn}" data-pick-day="${i}"><span class="d-name">${n}</span>${cnt}</button>`;
+  }).join('')}</div>`;
+
+  if (!d) return buildMetaStripHtml() + dayBtns + `<div class="empty">Нет данных</div>`;
+
+  let lessons = [];
+  let emptyText = 'Уроков нет';
+  if (S.mode === 'class') {
+    lessons = (d.days[S.selectedDay] || { lessons: [] }).lessons;
+  } else if (S.mode === 'teacher') {
+    lessons = (d.days[S.selectedDay] || { lessons: [] }).lessons;
+    emptyText = 'Свободный или методический день';
+  } else {
+    lessons = d.lessons || [];
+    emptyText = 'Кабинет свободен весь день';
+  }
+
+  const headerName = b.day_names[S.selectedDay] || '';
+  const countLabel = lessons.length ? `${headerName} · ${lessons.length} ур.` : headerName;
+
+  if (!lessons.length) {
+    return `${buildMetaStripHtml()}${dayBtns}<div class="section-hdr">${E(countLabel)}</div><div class="empty">${emptyText}</div>`;
+  }
+
+  const rowsHtml = lessons.map((l, idx) => {
+    const [tStart, tEnd] = splitTimeRange(l.time);
+    const tState = lessonTimeState(l.time, S.selectedDay);
+    const accent = colorForSubject(l.subject);
+    const isExpanded = S.expandedIdx === idx;
+    const subTag = l.is_substituted ? `<span class="warn-pill">Замена</span>` : '';
+    const nowDot = tState === 'now' ? `<span class="now-dot" title="Идёт сейчас"></span>` : '';
+
+    let midHtml = '';
+    let rightHtml = '';
+
+    if (S.mode === 'class') {
+      const teachersLine = l.is_split && l.teacher_2
+        ? `<div class="split-line"><span>1 гр · ${E(l.teacher_1)}</span><span>каб. ${E(l.room_1)}</span></div>
+           <div class="split-line"><span>2 гр · ${E(l.teacher_2)}</span><span>каб. ${E(l.room_2)}</span></div>`
+        : `<div class="les-sub">${E(l.teacher_1)}</div>`;
+      const roomTxt = l.is_split && l.room_2 ? `${E(l.room_1)} / ${E(l.room_2)}` : E(l.room_1);
+      midHtml = `
+        <div class="les-title-row">${nowDot}<span class="les-subj">${E(l.subject)}</span>${subTag}</div>
+        ${teachersLine}`;
+      rightHtml = roomTxt ? `<div class="room-pill">${roomTxt}</div>` : '';
+    } else if (S.mode === 'teacher') {
+      const grp = l.group ? ` · ${l.group} гр.` : '';
+      midHtml = `
+        <div class="les-title-row">${nowDot}<span class="cls-tag">${E(l.class_name)}</span><span class="les-subj">${E(l.subject)}</span>${subTag}</div>
+        <div class="les-sub">${l.shift} смена${grp}</div>`;
+      rightHtml = l.room ? `<div class="room-pill">${E(l.room)}</div>` : '';
+    } else {
+      midHtml = `
+        <div class="les-title-row">${nowDot}<span class="cls-tag">${E(l.class_name)}</span><span class="les-subj">${E(l.subject)}</span></div>
+        <div class="les-sub">${E(l.teacher)} · ${l.shift} смена</div>`;
+    }
+
+    const drawerHtml = isExpanded ? `
+      <div class="les-drawer">
+        ${l.substitution_note ? `<div class="drawer-note">${E(l.substitution_note)}</div>` : ''}
+        <div class="drawer-actions">${buildLessonActionsHtml(l)}</div>
+      </div>` : '';
+
+    return `
+      <div class="lesson-row ${tState}">
+        <button class="lesson-main" data-expand-row="${idx}">
+          <div class="time-col">
+            <span class="t-start">${E(tStart)}</span>
+            <span class="t-end">${E(tEnd)}</span>
+            <span class="t-slot">${l.local_slot} ур.</span>
+          </div>
+          <div class="cat-bar" style="background:${accent}"></div>
+          <div class="les-mid">${midHtml}</div>
+          ${rightHtml}
+        </button>
+        ${drawerHtml}
+      </div>`;
+  }).join('');
+
+  return `${buildMetaStripHtml()}${dayBtns}<div class="section-hdr">${E(countLabel)}</div><div class="card">${rowsHtml}</div>`;
+}
+
+function renderSched() {
+  const b = S.boot;
+  if (!b.classes.length) {
+    return `<div class="empty">База школы пока пуста. Загрузите демо-базу или Excel через команды бота.</div>`;
+  }
+  const searchBar = S.mode === 'teacher' ? `
+    <div class="search-wrap">
+      ${SEARCH_SVG}
+      <input id="schedSearch" class="search" type="search" placeholder="Поиск учителя по имени или предмету..." value="${E(S.query)}" />
+      <button id="clearSearchBtn" class="search-clear" style="display:${S.query ? 'flex' : 'none'}" aria-label="Очистить">✕</button>
+    </div>` : '';
+
+  return `
+    <div class="seg">
+      <button class="${S.mode === 'class' ? 'on' : ''}" data-set-mode="class">Классы</button>
+      <button class="${S.mode === 'teacher' ? 'on' : ''}" data-set-mode="teacher">Учителя</button>
+      <button class="${S.mode === 'room' ? 'on' : ''}" data-set-mode="room">Кабинеты</button>
+    </div>
+    ${searchBar}
+    <div id="selectorResults">${buildSelectorHtml()}</div>
+    <div id="schedBody">${buildSchedBodyHtml()}</div>
+  `;
+}
+
+function renderBells() {
+  const d = S.bellsData;
+  if (!d) return `<div class="empty">Загрузка звонков…</div>`;
+  const tabs = [
+    d.shortened ? ['short', 'Сокр.'] : null,
+    ['s1', '1 смена'],
+    ['s2', '2 смена'],
+    ['mon', 'Пн (ВД)'],
+    ['cant', 'Столовая'],
+  ].filter(Boolean);
+
+  let content = '';
+  if (S.bellsTab === 'cant') {
+    const items = d.canteen.filter(c => c.shift === S.canteenShift);
+    const shiftSeg = `<div class="seg">
+      <button class="${S.canteenShift === 1 ? 'on' : ''}" data-canteen-shift="1">1 смена (5, 9–11)</button>
+      <button class="${S.canteenShift === 2 ? 'on' : ''}" data-canteen-shift="2">2 смена (6–8)</button>
+    </div>`;
+    const breaksHtml = [2, 3, 4].map(brk => {
+      const list = items.filter(c => c.break_number === brk);
+      const chips = list.length
+        ? list.map(c => `<span class="chip">${E(c.class_name)} · ст. ${c.table_number}</span>`).join('')
+        : `<span class="tch-subj">Нет классов</span>`;
+      return `
+        <div class="simple-row" style="flex-direction:column;align-items:flex-start;gap:2px">
+          <div style="font-weight:600;font-size:15px">${brk}-я перемена</div>
+          <div class="chips">${chips}</div>
+        </div>`;
+    }).join('');
+    content = shiftSeg + `<div class="card">${breaksHtml}</div>`;
+  } else {
+    let rows = [];
+    if (S.bellsTab === 'short' && d.shortened_bells) {
+      rows = d.shortened_bells.map(b => [
+        b.shift1_lesson !== null ? `1 см · ${b.shift1_lesson}` : `2 см · ${b.shift2_lesson}`,
+        b.time,
+        `${d.shortened.lesson_minutes} мин`,
+      ]);
+    } else if (S.bellsTab === 's1') {
+      rows = d.regular.filter(b => b.shift1_lesson !== null).map(b => [
+        `${b.shift1_lesson} урок`,
+        b.time,
+        [2, 3, 4].includes(b.shift1_lesson) ? 'Столовая' : '',
+      ]);
+    } else if (S.bellsTab === 's2') {
+      rows = d.regular.filter(b => b.shift2_lesson !== null).map(b => [
+        b.shift2_lesson === 0 ? '0* урок' : `${b.shift2_lesson} урок`,
+        b.time,
+        [2, 3, 4].includes(b.shift2_lesson) ? 'Столовая' : '',
+      ]);
+    } else {
+      rows = d.monday.map(b => [
+        b.shift1_lesson !== null ? `1 см · ${b.shift1_lesson}` : `2 см · ${b.shift2_lesson}`,
+        b.time,
+        b.note ? 'ВД' : '',
+      ]);
+    }
+    content = `<div class="card">${rows.map(r => `
+      <div class="simple-row">
+        <span class="bell-slot">${E(r[0])}</span>
+        <span class="bell-time">${E(r[1])}</span>
+        ${r[2] ? `<span class="room-pill">${E(r[2])}</span>` : ''}
+      </div>`).join('')}</div>`;
+  }
+
+  return `<div class="seg">${tabs.map(t => `<button class="${S.bellsTab === t[0] ? 'on' : ''}" data-bells-tab="${t[0]}">${t[1]}</button>`).join('')}</div>${content}`;
+}
+
+function buildAbsentPickerHtml() {
+  const b = S.boot;
+  const d = S.subsData;
+  const absSet = new Set((d && d.absent_teachers) || []);
+  const aq = S.absentQuery.trim().toLowerCase();
+  const list = b.teachers.filter(t => !aq || t.name.toLowerCase().includes(aq));
+  if (!list.length) return `<div class="tch-subj" style="padding:10px 2px">Учителя не найдены</div>`;
+  return `<div class="picker-grid">${list.map(t =>
+    `<button class="pick-item${absSet.has(t.name) ? ' on' : ''}" data-toggle-absent="${E(t.name)}">${E(t.name)}</button>`
+  ).join('')}</div>`;
+}
+
+function renderSubs() {
+  const b = S.boot;
+  const d = S.subsData;
+  const dateSelect = `
+    <div class="select-wrap">
+      <select id="subDateSelect" class="hig-select" aria-label="Дата замен">
+        ${b.dates.map(dt => `<option value="${E(dt)}"${S.selectedDate === dt ? ' selected' : ''}>Дата: ${E(dt)}</option>`).join('')}
+      </select>
+      ${CHEVRON_SVG}
+    </div>`;
+
+  if (!d) return dateSelect + `<div class="empty">Загрузка замен…</div>`;
+
+  const isAdmin = Boolean(b.user && b.user.is_admin);
+  let adminControls = '';
+  if (isAdmin) {
+    const absSet = new Set(d.absent_teachers || []);
+    const picker = S.showTeacherPicker ? `
+      <div style="margin-top:10px">
+        <div class="search-wrap" style="margin-bottom:4px">
+          ${SEARCH_SVG}
+          <input id="absentSearch" class="search" type="search" placeholder="Найти учителя по имени..." value="${E(S.absentQuery)}" />
+        </div>
+        <div id="absentPickerList">${buildAbsentPickerHtml()}</div>
+      </div>` : '';
+    const shActive = Boolean(d.shortened);
+    adminControls = `
+      <div class="card" style="padding:12px 14px">
+        <div style="display:flex;gap:7px;flex-wrap:wrap">
+          <button class="btn sec" data-action="togglePicker">Отсутствуют (${absSet.size})</button>
+          <button class="btn" data-action="autoSubs">Авто-замены</button>
+          <button class="btn sec" data-action="toggleShortened" data-enable="${shActive ? 'false' : 'true'}">${shActive ? 'Обычный день' : 'Сокр. 30м/4ур'}</button>
+          <button class="btn danger" data-action="clearSubs">Сброс</button>
+        </div>
+        ${picker}
+      </div>`;
+  }
+
+  const absTxt = (d.absent_teachers || []).length ? d.absent_teachers.join(', ') : 'нет';
+  const filtered = S.subsShift ? d.overrides.filter(o => o.shift === S.subsShift) : d.overrides;
+  const actLabel = { replace: 'Замена', cancel: 'Отмена', move_in: 'Перенос', move_out: 'Сдвиг' };
+
+  const listHtml = filtered.length ? `<div class="card">${filtered.map(o => {
+    const subjHtml = (o.action === 'cancel' || o.action === 'move_out') ? `<s>${E(o.subject || 'Урок')}</s>` : E(o.subject || 'Урок');
+    const detail = o.action === 'cancel' ? `Отменён (${o.reason})`
+      : o.action === 'move_out' ? `Перенесён (${o.reason})`
+      : (o.is_split && o.new_teacher_2) ? `${o.new_teacher_1} (${o.new_room_1}) / ${o.new_teacher_2} (${o.new_room_2})`
+      : `${o.new_teacher_1 || ''} · каб. ${o.new_room_1 || ''}`;
+    return `
+      <div class="simple-row" style="align-items:flex-start">
+        <span class="bell-slot">${E(o.class_name)} · ${o.local_slot} ур.</span>
+        <div class="les-mid">
+          <div class="les-subj">${subjHtml}</div>
+          <div class="les-sub">${E(detail)}</div>
+        </div>
+        <span class="room-pill">${E(actLabel[o.action] || o.action)}</span>
+      </div>`;
+  }).join('')}</div>` : `<div class="empty">Замен и изменений на ${E(d.date)} пока нет</div>`;
+
+  return `
+    ${dateSelect}
+    ${adminControls}
+    <div class="meta-strip" style="padding-bottom:10px">
+      <span>Отсутствуют: <b style="color:var(--text)">${E(absTxt)}</b></span>
+      ${d.affected_count ? `<span class="warn-pill" style="background:rgba(255,59,48,.14);color:var(--danger)">Не распределено: ${d.affected_count}</span>` : ''}
+      ${d.shortened ? `<span class="warn-pill">Сокр. ${d.shortened.lesson_minutes}м, до ${d.shortened.max_lessons} ур.</span>` : ''}
+    </div>
+    <div class="seg">
+      <button class="${S.subsShift === 0 ? 'on' : ''}" data-subs-shift="0">Все</button>
+      <button class="${S.subsShift === 1 ? 'on' : ''}" data-subs-shift="1">1 смена</button>
+      <button class="${S.subsShift === 2 ? 'on' : ''}" data-subs-shift="2">2 смена</button>
+    </div>
+    ${listHtml}
+  `;
+}
+
+function renderAdmin() {
+  const b = S.boot;
+  const st = b.stats;
+  const isAdmin = Boolean(b.user && b.user.is_admin);
+  const cfg = b.settings;
+
+  const statsHtml = `
+    <div class="grid2">
+      <div class="stat-card"><div class="stat-val">${st.classes}</div><div class="stat-lbl">Классов</div></div>
+      <div class="stat-card"><div class="stat-val">${st.rooms}</div><div class="stat-lbl">Кабинетов</div></div>
+      <div class="stat-card"><div class="stat-val">${st.teachers}</div><div class="stat-lbl">Учителей</div></div>
+      <div class="stat-card"><div class="stat-val">${st.lessons}</div><div class="stat-lbl">Уроков в сетке</div></div>
+    </div>`;
+
+  if (!isAdmin) {
+    return statsHtml + `<div class="empty">Управление настройками доступно завучу или администратору.</div>`;
+  }
+
+  return statsHtml + `
+    <div class="section-hdr">Параметры расписания</div>
+    <div class="card">
+      <div class="simple-row">
+        <div>
+          <div style="font-weight:600">Режим СанПиН</div>
+          <div class="tch-subj">Сложные предметы на 2–4 уроках</div>
+        </div>
+        <button class="ios-switch${cfg.sanpin_enabled ? ' on' : ''}" data-action="toggleSanpin" aria-label="Режим СанПиН"></button>
+      </div>
+      <div class="simple-row">
+        <div>
+          <div style="font-weight:600">Столы в столовой</div>
+          <div class="tch-subj">Макс. классов на перемену</div>
+        </div>
+        <div class="stepper">
+          <button data-step-tables="-1" aria-label="Уменьшить">−</button>
+          <span>${cfg.canteen_tables}</span>
+          <button data-step-tables="1" aria-label="Увеличить">+</button>
+        </div>
+      </div>
+    </div>
+    <div class="empty" style="padding:14px 16px;text-align:left;font-size:13px">
+      Пересчёт недельной сетки и выгрузка Excel доступны в главном меню чата («Сгенерировать сетку», «Данные (Excel)»).
+    </div>
+  `;
+}
+
+const TAB_TITLES = {
+  sched: 'Расписание',
+  bells: 'Звонки',
+  subs: 'Замены',
+  admin: 'Панель',
+};
+
+function render() {
+  const titleEl = document.getElementById('pageTitle');
+  if (titleEl) titleEl.textContent = TAB_TITLES[S.tab] || 'Расписание';
+  const app = document.getElementById('app');
+  if (!S.boot) { app.innerHTML = `<div class="empty">Загрузка…</div>`; return; }
+  if (S.tab === 'sched') app.innerHTML = renderSched();
+  else if (S.tab === 'bells') app.innerHTML = renderBells();
+  else if (S.tab === 'subs') app.innerHTML = renderSubs();
+  else app.innerHTML = renderAdmin();
+}
+
+const appEl = document.getElementById('app');
+
+appEl.addEventListener('change', async ev => {
+  const t = ev.target;
+  if (t.id === 'classSelect') {
+    haptic();
+    S.selectedClass = t.value;
+    storeSet('st_class', S.selectedClass);
+    await loadCurrentSchedule();
+    const bodyEl = document.getElementById('schedBody');
+    if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+  } else if (t.id === 'teacherSelect') {
+    haptic();
+    S.selectedTeacher = t.value;
+    storeSet('st_teacher', S.selectedTeacher);
+    await loadCurrentSchedule();
+    const bodyEl = document.getElementById('schedBody');
+    if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+  } else if (t.id === 'roomSelect') {
+    haptic();
+    S.selectedRoom = t.value;
+    storeSet('st_room', S.selectedRoom);
+    await loadCurrentSchedule();
+    const bodyEl = document.getElementById('schedBody');
+    if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+  } else if (t.id === 'subDateSelect') {
+    haptic();
+    S.selectedDate = t.value;
+    await loadSubs();
+    render();
+  }
+});
+
+appEl.addEventListener('input', async ev => {
+  const t = ev.target;
+  if (t.id === 'schedSearch') {
+    S.query = t.value;
+    const resEl = document.getElementById('selectorResults');
+    const clrEl = document.getElementById('clearSearchBtn');
+    if (clrEl) clrEl.style.display = S.query ? 'flex' : 'none';
+    if (resEl) resEl.innerHTML = buildSelectorHtml();
+    if (S.mode === 'teacher' && S.query.trim()) {
+      const q = S.query.trim().toLowerCase();
+      const matches = S.boot.teachers.filter(x =>
+        x.name.toLowerCase().includes(q) || (x.subjects || []).some(s => s.toLowerCase().includes(q))
+      );
+      if (matches.length === 1 && S.selectedTeacher !== matches[0].name) {
+        S.selectedTeacher = matches[0].name;
+        storeSet('st_teacher', S.selectedTeacher);
+        await loadCurrentSchedule();
+        const bodyEl = document.getElementById('schedBody');
+        if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+        if (resEl) resEl.innerHTML = buildSelectorHtml();
+      }
+    }
+  } else if (t.id === 'absentSearch') {
+    S.absentQuery = t.value;
+    const el = document.getElementById('absentPickerList');
+    if (el) el.innerHTML = buildAbsentPickerHtml();
+  }
+});
+
+appEl.addEventListener('click', async ev => {
+  const target = ev.target;
+  if (target.closest('#clearSearchBtn')) {
+    S.query = '';
+    const inp = document.getElementById('schedSearch');
+    if (inp) { inp.value = ''; inp.focus(); }
+    const clrEl = document.getElementById('clearSearchBtn');
+    if (clrEl) clrEl.style.display = 'none';
+    const resEl = document.getElementById('selectorResults');
+    if (resEl) resEl.innerHTML = buildSelectorHtml();
+    return;
+  }
+
+  const btn = target.closest('[data-set-mode],[data-pick-teacher],[data-pick-day],[data-expand-row],[data-jump-teacher],[data-jump-room],[data-jump-class],[data-bells-tab],[data-canteen-shift],[data-subs-shift],[data-toggle-absent],[data-action],[data-step-tables]');
+  if (!btn) return;
+  const ds = btn.dataset;
+
+  try {
+    if (ds.setMode) {
+      haptic();
+      S.mode = ds.setMode;
+      S.query = '';
+      storeSet('st_mode', S.mode);
+      await loadCurrentSchedule();
+      render();
+    } else if (ds.pickTeacher) {
+      haptic();
+      S.selectedTeacher = ds.pickTeacher;
+      storeSet('st_teacher', S.selectedTeacher);
+      await loadCurrentSchedule();
+      const resEl = document.getElementById('selectorResults');
+      const bodyEl = document.getElementById('schedBody');
+      if (resEl) resEl.innerHTML = buildSelectorHtml();
+      if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+    } else if (ds.pickDay !== undefined) {
+      haptic();
+      S.selectedDay = parseInt(ds.pickDay, 10);
+      S.expandedIdx = -1;
+      if (S.mode === 'room') await loadCurrentSchedule();
+      const bodyEl = document.getElementById('schedBody');
+      if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+    } else if (ds.expandRow !== undefined) {
+      haptic();
+      const idx = parseInt(ds.expandRow, 10);
+      S.expandedIdx = S.expandedIdx === idx ? -1 : idx;
+      const bodyEl = document.getElementById('schedBody');
+      if (bodyEl) bodyEl.innerHTML = buildSchedBodyHtml();
+    } else if (ds.jumpTeacher) {
+      haptic();
+      S.mode = 'teacher';
+      S.query = '';
+      S.selectedTeacher = ds.jumpTeacher;
+      storeSet('st_mode', 'teacher');
+      storeSet('st_teacher', S.selectedTeacher);
+      await loadCurrentSchedule();
+      render();
+    } else if (ds.jumpRoom) {
+      haptic();
+      S.mode = 'room';
+      S.query = '';
+      S.selectedRoom = ds.jumpRoom;
+      storeSet('st_mode', 'room');
+      storeSet('st_room', S.selectedRoom);
+      await loadCurrentSchedule();
+      render();
+    } else if (ds.jumpClass) {
+      haptic();
+      S.mode = 'class';
+      S.query = '';
+      S.selectedClass = ds.jumpClass;
+      storeSet('st_mode', 'class');
+      storeSet('st_class', S.selectedClass);
+      await loadCurrentSchedule();
+      render();
+    } else if (ds.bellsTab) {
+      haptic();
+      S.bellsTab = ds.bellsTab;
+      render();
+    } else if (ds.canteenShift) {
+      haptic();
+      S.canteenShift = parseInt(ds.canteenShift, 10);
+      render();
+    } else if (ds.subsShift !== undefined) {
+      haptic();
+      S.subsShift = parseInt(ds.subsShift, 10);
+      render();
+    } else if (ds.toggleAbsent) {
+      haptic();
+      await api('/api/admin/absence/toggle', {
+        method: 'POST',
+        body: JSON.stringify({ date_str: S.selectedDate, teacher_name: ds.toggleAbsent }),
+      });
+      await loadSubs();
+      render();
+    } else if (ds.action === 'togglePicker') {
+      haptic();
+      S.showTeacherPicker = !S.showTeacherPicker;
+      render();
+    } else if (ds.action === 'autoSubs') {
+      haptic();
+      const res = await api('/api/admin/substitutions/auto', { method: 'POST', body: JSON.stringify({ date_str: S.selectedDate }) });
+      toast(`Применено изменений: ${res.applied}`);
+      await loadSubs();
+      render();
+    } else if (ds.action === 'clearSubs') {
+      haptic();
+      await api('/api/admin/substitutions/clear', { method: 'POST', body: JSON.stringify({ date_str: S.selectedDate }) });
+      toast('Замены дня сброшены');
+      await loadSubs();
+      render();
+    } else if (ds.action === 'toggleShortened') {
+      haptic();
+      const enable = ds.enable === 'true';
+      await api('/api/admin/shortened', {
+        method: 'POST',
+        body: JSON.stringify({ date_str: S.selectedDate, enabled: enable, lesson_minutes: 30, max_lessons: 4 }),
+      });
+      toast(enable ? 'Включён сокращённый день 30м/4ур' : 'Обычный день восстановлен');
+      await loadSubs();
+      render();
+    } else if (ds.action === 'toggleSanpin') {
+      haptic();
+      const res = await api('/api/admin/settings', {
+        method: 'POST',
+        body: JSON.stringify({ sanpin_enabled: !S.boot.settings.sanpin_enabled }),
+      });
+      S.boot.settings = res.settings;
+      toast('СанПиН обновлён');
+      render();
+    } else if (ds.stepTables) {
+      haptic();
+      const delta = parseInt(ds.stepTables, 10);
+      const next = Math.max(1, Math.min(30, S.boot.settings.canteen_tables + delta));
+      const res = await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ canteen_tables: next }) });
+      S.boot.settings = res.settings;
+      toast(`Столов: ${next}`);
+      render();
+    }
+  } catch (e) {
+    toast(e.message);
+  }
+});
+
+document.querySelectorAll('#nav button').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    haptic();
+    document.querySelectorAll('#nav button').forEach(b => b.classList.remove('on'));
+    btn.classList.add('on');
+    S.tab = btn.dataset.tab;
+    try {
+      if (S.tab === 'sched') await loadCurrentSchedule();
+      else if (S.tab === 'bells') await loadBells();
+      else if (S.tab === 'subs') await loadSubs();
+      else await loadBootstrap();
+      render();
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+});
+
+(async function init() {
+  try {
+    await loadBootstrap();
+    await loadCurrentSchedule();
+    render();
+  } catch (e) {
+    appEl.innerHTML = `<div class="empty">Ошибка загрузки: ${E(e.message)}</div>`;
+  }
+})();
+</script>
+</body>
+</html>

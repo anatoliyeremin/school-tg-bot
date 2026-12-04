@@ -1,0 +1,481 @@
+from __future__ import annotations
+
+import html
+
+from aiogram import F, Router
+from aiogram.fsm.context import FSMContext
+from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+from src.bot.states import ShortenedDayStates
+from src.bot.widget_sender import send_widget_or_fallback
+from src.db.repository import SchoolRepository
+from src.domain.constants import DAY_SHORT_RU, get_shift_for_grade, parse_grade_from_class_name
+from src.domain.models import BotUser, ShortenedDayConfig
+from src.services.excel_io import export_substitutions_workbook
+from src.services.schedule_view import (
+    date_to_weekday,
+    format_bells_text,
+    format_substitutions_text,
+    get_effective_day_schedule,
+    get_next_school_dates,
+    parse_date_str,
+    split_telegram_text,
+)
+from src.services.substitutions import (
+    auto_resolve_absences,
+    build_cancel_override,
+    build_replace_override,
+    compact_class_day,
+    find_affected_lessons,
+    rank_substitute_candidates,
+)
+from src.services.widgets import build_substitutions_widget
+
+router = Router(name="admin_ops")
+
+
+def _date_picker_kb(prefix: str) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for d_str in get_next_school_dates(5):
+        wd = parse_date_str(d_str).weekday()
+        kb.button(text=f"{d_str} ({DAY_SHORT_RU[wd]})", callback_data=f"{prefix}:{d_str}")
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+async def _build_ops_panel(repo: SchoolRepository, date_str: str) -> tuple[str, InlineKeyboardMarkup]:
+    absent = await repo.get_absent_teachers(date_str)
+    absent_set = set(absent)
+    lessons, _, shortened = await get_effective_day_schedule(repo, date_str)
+    overrides = await repo.get_daily_overrides(date_str)
+    affected = find_affected_lessons(lessons, absent_set) if absent_set else []
+
+    lines = [f"🩺 <b>Оперативные замены на <code>{html.escape(date_str)}</code></b>"]
+    card: list[str] = []
+    if shortened:
+        card.append(f"⏱ <i>Сокращенный день: {shortened.lesson_minutes} мин, до {shortened.max_lessons} ур.</i>")
+    absent_txt = ", ".join(html.escape(a) for a in absent) if absent else "никто не выбран"
+    card.append(f"🤒 <b>Отсутствуют:</b> {absent_txt}")
+    card.append(f"📌 Нерешенных уроков: <b>{len(affected)}</b>")
+    if overrides:
+        card.append(f"📝 Записано изменений: <b>{len(overrides)}</b>")
+    lines.append("<blockquote>" + "\n".join(card) + "</blockquote>")
+
+    kb = InlineKeyboardBuilder()
+    kb.button(text="🤒 Выбрать заболевших учителей", callback_data=f"ops_tmenu:{date_str}:0")
+    if affected:
+        kb.button(text="⚡ Авто-подбор замен и сдвиг окон", callback_data=f"ops_auto:{date_str}")
+        # Individual lesson buttons (top 8 to avoid hitting message limits)
+        classes = await repo.get_classes()
+        cls_idx_map = {c.name: idx for idx, c in enumerate(classes)}
+        for les in affected[:8]:
+            c_idx = cls_idx_map.get(les.class_name, 0)
+            shift = get_shift_for_grade(parse_grade_from_class_name(les.class_name))
+            loc = les.global_slot if shift == 1 else (les.global_slot - 7)
+            kb.button(
+                text=f"✏️ {les.class_name} {loc} ур. ({les.subject})",
+                callback_data=f"ops_les:{date_str}:{c_idx}:{les.global_slot}",
+            )
+    kb.button(text="⬆️ Убрать окна (сдвинуть уроки)", callback_data=f"ops_cmp:{date_str}")
+    kb.button(text="📋 Показать лист замен", callback_data=f"ops_view:{date_str}")
+    kb.button(text="📥 Лист замен (.xlsx)", callback_data=f"ops_xlsx:{date_str}")
+    kb.button(text="📢 Опубликовать и разослать", callback_data=f"ops_pub:{date_str}")
+    kb.button(text="🗑 Сбросить все замены дня", callback_data=f"ops_rst:{date_str}")
+    kb.adjust(1)
+    return "\n\n".join(lines), kb.as_markup()
+
+
+@router.message(F.text == "🩺 Оперативные замены")
+async def msg_ops_start(message: Message, bot_user: BotUser, repo: SchoolRepository) -> None:
+    if not bot_user.is_admin:
+        await message.answer("⛔ Доступно только администратору / завучу.")
+        return
+    if not await repo.get_master_schedule():
+        await message.answer("❌ Основное расписание пустое. Сначала сгенерируйте сетку.")
+        return
+    await message.answer("Выберите дату для управления заменами:", reply_markup=_date_picker_kb("ops_d"))
+
+
+@router.callback_query(F.data.startswith("ops_d:"))
+async def cb_ops_date(call: CallbackQuery, bot_user: BotUser, repo: SchoolRepository) -> None:
+    if not bot_user.is_admin:
+        await call.answer("Нет прав", show_alert=True)
+        return
+    date_str = call.data.split(":", 1)[1]
+    txt, kb = await _build_ops_panel(repo, date_str)
+    await call.message.edit_text(txt, reply_markup=kb)
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ops_tmenu:"))
+async def cb_ops_teacher_menu(call: CallbackQuery, bot_user: BotUser, repo: SchoolRepository) -> None:
+    if not bot_user.is_admin:
+        await call.answer("Нет прав", show_alert=True)
+        return
+    _, date_str, page_s = call.data.split(":")
+    page = int(page_s)
+    teachers = await repo.get_teachers()
+    absent = set(await repo.get_absent_teachers(date_str))
+
+    per_page = 12
+    total_pages = max(1, (len(teachers) + per_page - 1) // per_page)
+    page = max(0, min(page, total_pages - 1))
+    chunk = teachers[page * per_page : (page + 1) * per_page]
+
+    kb = InlineKeyboardBuilder()
+    for offset, t in enumerate(chunk):
+        idx = page * per_page + offset
+        mark = "🤒 " if t.name in absent else ""
+        kb.button(text=f"{mark}{t.name}", callback_data=f"ops_tog:{date_str}:{idx}:{page}")
+    kb.adjust(2)
+
+    nav: list[InlineKeyboardButton] = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"ops_tmenu:{date_str}:{page - 1}"))
+    nav.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
+    if page < total_pages - 1:
+        nav.append(InlineKeyboardButton(text="➡️", callback_data=f"ops_tmenu:{date_str}:{page + 1}"))
+    kb.row(*nav)
+    kb.row(InlineKeyboardButton(text="✅ Готово — к заменам", callback_data=f"ops_d:{date_str}"))
+
+    await call.message.edit_text(
+        f"Отметьте отсутствующих (заболевших) учителей на <b>{date_str}</b>:",
+        reply_markup=kb.as_markup(),
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ops_tog:"))
+async def cb_ops_toggle_teacher(call: CallbackQuery, repo: SchoolRepository) -> None:
+    _, date_str, idx_s, page_s = call.data.split(":")
+    idx = int(idx_s)
+    teachers = await repo.get_teachers()
+    if idx < 0 or idx >= len(teachers):
+        await call.answer("Учитель не найден", show_alert=True)
+        return
+    t_name = teachers[idx].name
+    absent = set(await repo.get_absent_teachers(date_str))
+    if t_name in absent:
+        await repo.remove_teacher_absence(date_str, t_name)
+    else:
+        await repo.add_teacher_absence(date_str, t_name)
+    # Refresh list
+    call.data = f"ops_tmenu:{date_str}:{page_s}"
+    await cb_ops_teacher_menu(call, BotUser(user_id=call.from_user.id, is_admin=True), repo)
+
+
+@router.callback_query(F.data.startswith("ops_les:"))
+async def cb_ops_lesson_detail(call: CallbackQuery, repo: SchoolRepository) -> None:
+    _, date_str, c_idx_s, slot_s = call.data.split(":")
+    c_idx, slot = int(c_idx_s), int(slot_s)
+    classes = await repo.get_classes()
+    cls = classes[c_idx]
+    lessons, _, _ = await get_effective_day_schedule(repo, date_str)
+    les = next((l for l in lessons if l.class_name == cls.name and l.global_slot == slot), None)
+    if not les:
+        await call.answer("Урок уже изменен или отменен", show_alert=True)
+        txt, kb = await _build_ops_panel(repo, date_str)
+        await call.message.edit_text(txt, reply_markup=kb)
+        return
+
+    absent = set(await repo.get_absent_teachers(date_str))
+    teachers = await repo.get_teachers()
+    rooms = await repo.get_rooms()
+    for_grp = 2 if (les.is_split and les.teacher_2 in absent and les.teacher_1 not in absent) else 1
+    cands = rank_substitute_candidates(les, lessons, teachers, rooms, absent, for_group=for_grp)[:6]
+
+    kb = InlineKeyboardBuilder()
+    for cand_idx, cand in enumerate(cands):
+        kb.button(
+            text=f"🔄 {cand.teacher_name} (каб. {cand.room_number}) — {cand.reason}",
+            callback_data=f"ops_pick:{date_str}:{c_idx}:{slot}:{for_grp}:{cand_idx}",
+        )
+    kb.button(text="❌ Отменить урок", callback_data=f"ops_can:{date_str}:{c_idx}:{slot}")
+    kb.button(text="🔙 Назад к списку", callback_data=f"ops_d:{date_str}")
+    kb.adjust(1)
+
+    teachers_txt = html.escape(les.teacher_1) + (f" / {html.escape(les.teacher_2)}" if les.teacher_2 else "")
+    await call.message.edit_text(
+        f"✏️ <b>Замена урока</b>\n\n"
+        f"<blockquote>"
+        f"• Класс: <code>{html.escape(les.class_name)}</code> · слот <b>{slot}</b>\n"
+        f"• Предмет: <b>{html.escape(les.subject)}</b>\n"
+        f"• Текущие учителя: <i>{teachers_txt}</i>"
+        f"</blockquote>\n\n"
+        f"Выберите замену или отмену:",
+        reply_markup=kb.as_markup(),
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ops_pick:"))
+async def cb_ops_pick_sub(call: CallbackQuery, repo: SchoolRepository) -> None:
+    _, date_str, c_idx_s, slot_s, grp_s, cand_idx_s = call.data.split(":")
+    c_idx, slot, for_grp, cand_idx = int(c_idx_s), int(slot_s), int(grp_s), int(cand_idx_s)
+    classes = await repo.get_classes()
+    cls = classes[c_idx]
+    lessons, _, _ = await get_effective_day_schedule(repo, date_str)
+    les = next((l for l in lessons if l.class_name == cls.name and l.global_slot == slot), None)
+    if not les:
+        await call.answer("Урок не найден", show_alert=True)
+        return
+
+    absent = set(await repo.get_absent_teachers(date_str))
+    teachers = await repo.get_teachers()
+    rooms = await repo.get_rooms()
+    cands = rank_substitute_candidates(les, lessons, teachers, rooms, absent, for_group=for_grp)[:6]
+    if cand_idx >= len(cands):
+        await call.answer("Кандидат устарел", show_alert=True)
+        return
+    cand = cands[cand_idx]
+
+    if for_grp == 1:
+        ov = build_replace_override(
+            date_str, les, sub_teacher_1=cand.teacher_name, sub_room_1=cand.room_number,
+            sub_teacher_2=les.teacher_2, sub_room_2=les.room_2, reason="Ручная замена",
+        )
+    else:
+        ov = build_replace_override(
+            date_str, les, sub_teacher_1=les.teacher_1, sub_room_1=les.room_1,
+            sub_teacher_2=cand.teacher_name, sub_room_2=cand.room_number, reason="Ручная замена (2 гр.)",
+        )
+    await repo.save_daily_override(ov)
+    await call.answer(f"Назначена замена: {cand.teacher_name}")
+    txt, kb = await _build_ops_panel(repo, date_str)
+    await call.message.edit_text(txt, reply_markup=kb)
+
+
+@router.callback_query(F.data.startswith("ops_can:"))
+async def cb_ops_cancel_lesson(call: CallbackQuery, repo: SchoolRepository) -> None:
+    _, date_str, c_idx_s, slot_s = call.data.split(":")
+    c_idx, slot = int(c_idx_s), int(slot_s)
+    classes = await repo.get_classes()
+    cls = classes[c_idx]
+    lessons, _, _ = await get_effective_day_schedule(repo, date_str)
+    les = next((l for l in lessons if l.class_name == cls.name and l.global_slot == slot), None)
+    if les:
+        await repo.save_daily_override(build_cancel_override(date_str, les))
+        await call.answer("Урок отменен")
+    txt, kb = await _build_ops_panel(repo, date_str)
+    await call.message.edit_text(txt, reply_markup=kb)
+
+
+@router.callback_query(F.data.startswith("ops_auto:"))
+async def cb_ops_auto_resolve(call: CallbackQuery, repo: SchoolRepository) -> None:
+    date_str = call.data.split(":", 1)[1]
+    absent = set(await repo.get_absent_teachers(date_str))
+    if not absent:
+        await call.answer("Сначала выберите отсутствующих учителей", show_alert=True)
+        return
+    lessons, _, _ = await get_effective_day_schedule(repo, date_str)
+    teachers = await repo.get_teachers()
+    rooms = await repo.get_rooms()
+    ovs, logs = auto_resolve_absences(date_str, absent, lessons, teachers, rooms)
+    if ovs:
+        await repo.save_daily_overrides_batch(ovs)
+    await call.answer(f"Применено изменений: {len(ovs)}")
+    txt, kb = await _build_ops_panel(repo, date_str)
+    summary = "\n".join(logs[:12]) if logs else "Изменений не потребовалось."
+    await call.message.edit_text(f"{txt}\n\n<b>Итог авто-подбора:</b>\n{summary}", reply_markup=kb)
+
+
+@router.callback_query(F.data.startswith("ops_cmp:"))
+async def cb_ops_compact_all(call: CallbackQuery, repo: SchoolRepository) -> None:
+    date_str = call.data.split(":", 1)[1]
+    lessons, _, _ = await get_effective_day_schedule(repo, date_str)
+    rooms = await repo.get_rooms()
+    classes = sorted({l.class_name for l in lessons})
+
+    all_ovs = []
+    all_notes = []
+    sim = [l.model_copy(deep=True) for l in lessons]
+    for cls_name in classes:
+        ovs, notes = compact_class_day(date_str, cls_name, sim, rooms)
+        if ovs:
+            all_ovs.extend(ovs)
+            all_notes.extend(notes)
+            # Reflect moves in sim
+            for ov in ovs:
+                if ov.action == "move_out":
+                    sim = [x for x in sim if not (x.class_name == ov.class_name and x.global_slot == ov.global_slot)]
+                elif ov.action == "move_in":
+                    l_copy = sim[0].model_copy(deep=True)
+                    l_copy.day = ov.day
+                    l_copy.global_slot = ov.global_slot
+                    l_copy.class_name = ov.class_name
+                    l_copy.subject = ov.subject or ""
+                    l_copy.subject_2 = ov.subject_2
+                    l_copy.is_split = ov.is_split
+                    l_copy.teacher_1 = ov.new_teacher_1 or ""
+                    l_copy.room_1 = ov.new_room_1 or ""
+                    l_copy.teacher_2 = ov.new_teacher_2
+                    l_copy.room_2 = ov.new_room_2
+                    sim.append(l_copy)
+
+    if all_ovs:
+        await repo.save_daily_overrides_batch(all_ovs)
+    await call.answer(f"Перенесено уроков: {len(all_notes)}")
+    txt, kb = await _build_ops_panel(repo, date_str)
+    note_txt = "\n".join(all_notes[:10]) if all_notes else "Окон у классов не обнаружено."
+    await call.message.edit_text(f"{txt}\n\n<b>Сдвиг / уплотнение:</b>\n{note_txt}", reply_markup=kb)
+
+
+@router.callback_query(F.data.startswith("ops_view:"))
+async def cb_ops_view_sheet(call: CallbackQuery, repo: SchoolRepository) -> None:
+    date_str = call.data.split(":", 1)[1]
+    overrides = await repo.get_daily_overrides(date_str)
+    absent = await repo.get_absent_teachers(date_str)
+    shortened = await repo.get_shortened_day(date_str)
+    w_html, w_cap, _ = build_substitutions_widget(date_str, overrides, absent, shortened=shortened)
+    await send_widget_or_fallback(
+        call.bot,
+        call.message.chat.id,
+        html=w_html,
+        caption=w_cap,
+        fallback_text=format_substitutions_text(date_str, overrides, absent),
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ops_xlsx:"))
+async def cb_ops_export_xlsx(call: CallbackQuery, repo: SchoolRepository) -> None:
+    date_str = call.data.split(":", 1)[1]
+    overrides = await repo.get_daily_overrides(date_str)
+    absent = await repo.get_absent_teachers(date_str)
+    shortened = await repo.get_shortened_day(date_str)
+    xlsx_bytes = export_substitutions_workbook(date_str, overrides, absent, shortened)
+    await call.message.answer_document(
+        BufferedInputFile(xlsx_bytes, filename=f"list_zamen_{date_str}.xlsx"),
+        caption=f"📋 Лист замен на {date_str}",
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ops_pub:"))
+async def cb_ops_publish(call: CallbackQuery, repo: SchoolRepository) -> None:
+    date_str = call.data.split(":", 1)[1]
+    overrides = await repo.get_daily_overrides(date_str)
+    absent = await repo.get_absent_teachers(date_str)
+    if not overrides:
+        await call.answer("Нет изменений для рассылки", show_alert=True)
+        return
+
+    affected_classes = {ov.class_name for ov in overrides}
+    affected_teachers = set(absent)
+    for ov in overrides:
+        if ov.new_teacher_1:
+            affected_teachers.add(ov.new_teacher_1)
+        if ov.new_teacher_2:
+            affected_teachers.add(ov.new_teacher_2)
+
+    users = await repo.get_all_users()
+    sent_count = 0
+    sheet_text = format_substitutions_text(date_str, overrides, absent)
+
+    for u in users:
+        if not u.notifications_enabled:
+            continue
+        is_target = (u.class_name in affected_classes) or (u.teacher_name in affected_teachers)
+        if not is_target:
+            continue
+        try:
+            for chunk in split_telegram_text(f"📢 <b>Обновление расписания на <code>{html.escape(date_str)}</code>!</b>\n\n{sheet_text}"):
+                await call.bot.send_message(u.user_id, chunk)
+            sent_count += 1
+        except Exception:
+            pass
+
+    await call.answer(f"Разослано: {sent_count} польз.", show_alert=True)
+
+
+@router.callback_query(F.data.startswith("ops_rst:"))
+async def cb_ops_reset(call: CallbackQuery, repo: SchoolRepository) -> None:
+    date_str = call.data.split(":", 1)[1]
+    await repo.clear_daily_overrides(date_str)
+    await call.answer("Замены сброшены")
+    txt, kb = await _build_ops_panel(repo, date_str)
+    await call.message.edit_text(txt, reply_markup=kb)
+
+
+# ------------------------------------------------------------------
+# Shortened Day Management (e.g. 30 min lessons, max 4 lessons)
+# ------------------------------------------------------------------
+@router.message(F.text == "⏱ Сокращенный день")
+async def msg_shortened_start(message: Message, bot_user: BotUser) -> None:
+    if not bot_user.is_admin:
+        await message.answer("⛔ Доступно только администратору / завучу.")
+        return
+    await message.answer("Выберите дату для настройки сокращенного дня:", reply_markup=_date_picker_kb("sh_d"))
+
+
+@router.callback_query(F.data.startswith("sh_d:"))
+async def cb_shortened_date(call: CallbackQuery, repo: SchoolRepository) -> None:
+    date_str = call.data.split(":", 1)[1]
+    cur = await repo.get_shortened_day(date_str)
+    status = (
+        f"Активен: <b>{cur.lesson_minutes} мин, макс. {cur.max_lessons} ур.</b>"
+        if cur
+        else "Обычный учебный день"
+    )
+    kb = InlineKeyboardBuilder()
+    kb.button(text="⚡ 30 мин, не более 4 уроков", callback_data=f"sh_30:{date_str}")
+    kb.button(text="✏️ Свои параметры (мин / уроков)", callback_data=f"sh_cust:{date_str}")
+    if cur:
+        kb.button(text="🔄 Вернуть обычные звонки", callback_data=f"sh_clr:{date_str}")
+    kb.adjust(1)
+    await call.message.edit_text(
+        f"⏱ <b>Сокращенный день (<code>{html.escape(date_str)}</code>)</b>\n\n"
+        f"<blockquote>Текущий режим: {status}</blockquote>",
+        reply_markup=kb.as_markup(),
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("sh_30:"))
+async def cb_shortened_preset(call: CallbackQuery, repo: SchoolRepository) -> None:
+    date_str = call.data.split(":", 1)[1]
+    cfg = ShortenedDayConfig(date_str=date_str, lesson_minutes=30, max_lessons=4, break_minutes=10)
+    await repo.set_shortened_day(cfg)
+    wd = date_to_weekday(date_str)
+    bells_txt = format_bells_text(wd, cfg)
+    await call.message.edit_text(f"✅ Режим сокращенного дня установлен!\n\n{bells_txt}")
+    await call.answer("Сокращенный день включен")
+
+
+@router.callback_query(F.data.startswith("sh_clr:"))
+async def cb_shortened_clear(call: CallbackQuery, repo: SchoolRepository) -> None:
+    date_str = call.data.split(":", 1)[1]
+    await repo.clear_shortened_day(date_str)
+    await call.message.edit_text(f"✅ Для <b>{date_str}</b> восстановлено обычное расписание звонков и уроков.")
+    await call.answer("Восстановлено")
+
+
+@router.callback_query(F.data.startswith("sh_cust:"))
+async def cb_shortened_custom_prompt(call: CallbackQuery, state: FSMContext) -> None:
+    date_str = call.data.split(":", 1)[1]
+    await state.set_state(ShortenedDayStates.waiting_custom_params)
+    await state.update_data(date_str=date_str)
+    await call.message.answer(
+        f"Введите длительность урока и максимум уроков через пробел для <b>{date_str}</b> (например: <code>35 5</code>):"
+    )
+    await call.answer()
+
+
+@router.message(ShortenedDayStates.waiting_custom_params)
+async def msg_shortened_custom_save(message: Message, state: FSMContext, repo: SchoolRepository) -> None:
+    parts = (message.text or "").strip().split()
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        await message.answer("Формат: два числа через пробел, например <code>30 4</code>.")
+        return
+    mins, max_les = int(parts[0]), int(parts[1])
+    if not (15 <= mins <= 45) or not (1 <= max_les <= 8):
+        await message.answer("Допустимо: 15–45 минут, 1–8 уроков.")
+        return
+    data = await state.get_data()
+    date_str = data["date_str"]
+    cfg = ShortenedDayConfig(date_str=date_str, lesson_minutes=mins, max_lessons=max_les, break_minutes=10)
+    await repo.set_shortened_day(cfg)
+    await state.clear()
+    wd = date_to_weekday(date_str)
+    await message.answer(f"✅ Сохранено!\n\n{format_bells_text(wd, cfg)}")

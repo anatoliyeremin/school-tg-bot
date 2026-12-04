@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from urllib.parse import quote
+
+import pytest
+from aiohttp import web
+from aiohttp.base_protocol import BaseProtocol
+from aiohttp.streams import StreamReader
+from aiohttp.test_utils import make_mocked_request
+
+from src.config import Config
+from src.data.school_seed import build_seed_data
+from src.db.repository import SchoolRepository
+from src.domain.models import BotUser
+from src.services.canteen import build_canteen_schedule
+from src.solver.scheduler import solve_schedule
+from src.webapp.auth import build_test_init_data, validate_init_data
+from src.webapp.server import create_webapp
+
+
+async def _dispatch(app, method: str, path: str, *, headers: dict | None = None, json_body: dict | None = None):
+    payload = b""
+    hdrs = dict(headers or {})
+    if json_body is not None:
+        payload = json.dumps(json_body).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    loop = asyncio.get_running_loop()
+    reader = StreamReader(BaseProtocol(loop), 2**16, loop=loop)
+    reader.feed_data(payload)
+    reader.feed_eof()
+    req = make_mocked_request(method, path, headers=hdrs, payload=reader, app=app)
+    return await app._handle(req)
+
+
+def test_validate_init_data_hmac() -> None:
+    token = "123456:ABCdefGHIjklMNOpqrsTUVwxyz"
+    signed = build_test_init_data({"id": 777, "first_name": "Артемий"}, token)
+    parsed = validate_init_data(signed, token)
+    assert parsed is not None
+    assert parsed["user"]["id"] == 777
+
+    tampered = signed.replace("777", "778")
+    assert validate_init_data(tampered, token) is None
+    assert validate_init_data("", token) is None
+
+
+@pytest.mark.asyncio
+async def test_webapp_endpoints_and_admin_auth(tmp_path) -> None:
+    token = "123456:ABCdefGHIjklMNOpqrsTUVwxyz"
+    db_path = tmp_path / "webapp.db"
+    repo = SchoolRepository(db_path)
+    await repo.init_db()
+
+    classes, rooms, teachers, cur = build_seed_data()
+    sub_cls = [c for c in classes if c.name in ("5А", "6А")]
+    sub_cur = [i for i in cur if i.class_name in ("5А", "6А")]
+    used_t = {i.teacher_1 for i in sub_cur} | {i.teacher_2 for i in sub_cur if i.teacher_2}
+    sub_tch = [t for t in teachers if t.name in used_t]
+    await repo.replace_school_data(sub_cls, rooms, sub_tch, sub_cur)
+
+    res = solve_schedule(sub_cls, rooms, sub_tch, sub_cur)
+    assert res.success
+    canteen, _ = build_canteen_schedule(sub_cls, 8)
+    await repo.save_master_schedule(res.lessons, canteen)
+    await repo.upsert_user(BotUser(user_id=999, role="admin", is_admin=True))
+    await repo.upsert_user(BotUser(user_id=111, role="student", class_name="5А", is_admin=False))
+
+    cfg = Config(bot_token=token, admin_ids={999}, db_path=db_path)
+    app = create_webapp(repo, cfg)
+
+    admin_hdr = {"X-Telegram-Init-Data": build_test_init_data({"id": 999, "first_name": "Admin"}, token)}
+    student_hdr = {"X-Telegram-Init-Data": build_test_init_data({"id": 111, "first_name": "Student"}, token)}
+
+    r_idx = await _dispatch(app, "GET", "/")
+    assert r_idx.status == 200
+    assert "telegram-web-app.js" in r_idx.text
+    assert 'id="classSelect"' in r_idx.text
+    assert "<optgroup" in r_idx.text
+    assert "Поиск учителя по имени" in r_idx.text
+    assert "Найти учителя по имени" in r_idx.text
+    assert 'id="selectorResults"' in r_idx.text
+    assert 'id="absentPickerList"' in r_idx.text
+    assert 'id="subDateSelect"' in r_idx.text
+
+    r_boot = await _dispatch(app, "GET", "/api/bootstrap", headers=admin_hdr)
+    assert r_boot.status == 200
+    boot = json.loads(r_boot.text)
+    assert boot["user"]["is_admin"] is True
+    assert boot["stats"]["classes"] == 2
+
+    r_cls = await _dispatch(app, "GET", f"/api/schedule/class?name={quote('5А')}")
+    assert r_cls.status == 200
+    cls_data = json.loads(r_cls.text)
+    assert cls_data["class"]["name"] == "5А"
+    assert len(cls_data["days"]) == 5
+
+    r_tch = await _dispatch(app, "GET", f"/api/schedule/teacher?name={quote(sub_tch[0].name)}")
+    assert r_tch.status == 200
+
+    r_bells = await _dispatch(app, "GET", "/api/bells")
+    assert r_bells.status == 200
+    assert len(json.loads(r_bells.text)["canteen"]) == 2
+
+    # Student cannot mutate admin settings -> 403
+    with pytest.raises(web.HTTPForbidden):
+        await _dispatch(app, "POST", "/api/admin/settings", headers=student_hdr, json_body={"sanpin_enabled": True})
+
+    # Admin mutates settings, shortened day, teacher absence, auto-resolve
+    r_set = await _dispatch(
+        app, "POST", "/api/admin/settings", headers=admin_hdr, json_body={"sanpin_enabled": True, "canteen_tables": 10}
+    )
+    assert r_set.status == 200
+    assert json.loads(r_set.text)["settings"]["canteen_tables"] == 10
+
+    r_sh = await _dispatch(
+        app,
+        "POST",
+        "/api/admin/shortened",
+        headers=admin_hdr,
+        json_body={"date_str": "2026-12-07", "enabled": True, "lesson_minutes": 30, "max_lessons": 4},
+    )
+    assert r_sh.status == 200
+
+    r_abs = await _dispatch(
+        app,
+        "POST",
+        "/api/admin/absence/toggle",
+        headers=admin_hdr,
+        json_body={"date_str": "2026-12-07", "teacher_name": sub_tch[0].name},
+    )
+    assert r_abs.status == 200
+    assert sub_tch[0].name in json.loads(r_abs.text)["absent_teachers"]
+
+    r_auto = await _dispatch(
+        app, "POST", "/api/admin/substitutions/auto", headers=admin_hdr, json_body={"date_str": "2026-12-07"}
+    )
+    assert r_auto.status == 200
+
+    r_subs = await _dispatch(app, "GET", "/api/substitutions?date=2026-12-07")
+    assert r_subs.status == 200
+    assert json.loads(r_subs.text)["shortened"]["max_lessons"] == 4
