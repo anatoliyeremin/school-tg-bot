@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 
 from src.domain.bells import BellSlot, get_day_bells, global_to_shift_lesson
 from src.domain.constants import DAY_NAMES_RU, DAY_SHORT_RU, parse_grade_from_class_name, get_shift_for_grade
+from src.domain.school1_2026_2027 import get_compensation_day_info
 from src.domain.models import (
     CanteenAssignment,
     DailyOverride,
@@ -20,8 +21,12 @@ def parse_date_str(date_str: str) -> date:
 
 
 def date_to_weekday(date_str: str) -> int:
-    """Return 0..4 (Mon..Fri), or raise ValueError for weekends."""
+    """Return 0..4 (Mon..Fri) or Monday (0) for official compensation dates, else raise ValueError."""
     d = parse_date_str(date_str)
+    iso = d.strftime("%Y-%m-%d")
+    comp = get_compensation_day_info(iso)
+    if comp is not None:
+        return int(comp["target_weekday"])
     wd = d.weekday()
     if wd > 4:
         raise ValueError(f"{date_str} — выходной день ({['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][wd]}). Расписание строится на Пн–Пт.")
@@ -32,8 +37,9 @@ def get_next_school_dates(count: int = 5, start_from: date | None = None) -> lis
     cur = start_from or date.today()
     out: list[str] = []
     while len(out) < count:
-        if cur.weekday() <= 4:
-            out.append(cur.strftime("%Y-%m-%d"))
+        iso = cur.strftime("%Y-%m-%d")
+        if cur.weekday() <= 4 or get_compensation_day_info(iso) is not None:
+            out.append(iso)
         cur += timedelta(days=1)
     return out
 

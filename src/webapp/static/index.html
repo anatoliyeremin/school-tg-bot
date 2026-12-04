@@ -1916,10 +1916,42 @@ function renderBells() {
     ['s2', '2 смена'],
     ['mon', 'Пн (ВД)'],
     ['cant', 'Столовая'],
+    ['cal', 'График'],
   ].filter(Boolean);
 
   let content = '';
-  if (S.bellsTab === 'cant') {
+  if (S.bellsTab === 'cal') {
+    const cal = d.calendar || {};
+    const status = cal.selected_status;
+    const statusBadge = status ? `
+      <div class="card" style="padding:12px 14px;margin-bottom:10px">
+        <div class="tch-subj" style="margin-bottom:4px">Выбранная дата · ${E(status.date)}</div>
+        <div style="font-weight:700;font-size:15px">${E(status.summary || '')}</div>
+        ${status.compensation ? `<div class="warn-tag" style="margin-top:6px;display:inline-block">Учимся по расписанию Пн (${E(status.compensation.replaces)})</div>` : ''}
+      </div>` : '';
+    const periodsHtml = (cal.periods || []).map(p => `
+      <div class="simple-row" style="flex-direction:column;align-items:flex-start;gap:3px">
+        <div style="display:flex;width:100%;justify-content:space-between;align-items:center;gap:8px">
+          <span style="font-weight:600;font-size:14px">${E(p.title)}</span>
+          <span class="room-pill">${E(p.duration)}</span>
+        </div>
+        <div class="tch-subj">${E(p.start)} — ${E(p.end)}${p.note ? ` · ${E(p.note)}` : ''}</div>
+      </div>`).join('');
+    const compHtml = (cal.compensation_days || []).map(c => `
+      <div class="simple-row" style="flex-direction:column;align-items:flex-start;gap:2px">
+        <div style="display:flex;width:100%;justify-content:space-between;align-items:center;gap:8px">
+          <span style="font-weight:600;font-size:14px">${E(c.date)} (${E(c.actual_day_ru)})</span>
+          <span class="room-pill">за Пн</span>
+        </div>
+        <div class="tch-subj">${E(c.label)}</div>
+      </div>`).join('');
+    content = `
+      ${statusBadge}
+      <div class="section-hdr">Календарный график 2026–2027 (Приказ № 156/2)</div>
+      <div class="card">${periodsHtml}</div>
+      <div class="section-hdr">Компенсация понедельников</div>
+      <div class="card">${compHtml}</div>`;
+  } else if (S.bellsTab === 'cant') {
     const items = d.canteen.filter(c => c.shift === S.canteenShift);
     const shiftBreaks = S.canteenShift === 1 ? [2, 3, 4] : [1, 2, 3];
     const shiftSeg = `<div class="seg">
@@ -1937,7 +1969,30 @@ function renderBells() {
           <div class="chips">${chips}</div>
         </div>`;
     }).join('');
-    content = shiftSeg + `<div class="card">${breaksHtml}</div>`;
+    const off = d.official_canteen;
+    let offHtml = '';
+    if (off && off.shifts && off.shifts[String(S.canteenShift)]) {
+      const offRows = off.shifts[String(S.canteenShift)].map(row => {
+        const chips = (row.classes || []).length
+          ? row.classes.map(cn => `<span class="chip">${E(cn)}</span>`).join('')
+          : `<span class="tch-subj">Нет классов</span>`;
+        return `
+          <div class="simple-row" style="flex-direction:column;align-items:flex-start;gap:2px">
+            <div style="display:flex;width:100%;justify-content:space-between;align-items:center">
+              <span style="font-weight:600;font-size:15px">${row.break_number}-я перемена</span>
+              <span class="room-pill">${E(row.time)}</span>
+            </div>
+            <div class="chips">${chips}</div>
+          </div>`;
+      }).join('');
+      offHtml = `
+        <div class="section-hdr">Официальный график СОШ № 1 (Приказ № 156/12 от 28.08.2026)</div>
+        <div class="card">
+          ${offRows}
+          ${off.benefit_lunch ? `<div class="simple-row"><span class="tch-subj">${E(off.benefit_lunch)}</span></div>` : ''}
+        </div>`;
+    }
+    content = shiftSeg + `<div class="section-hdr">Расчёт по текущей базе</div><div class="card">${breaksHtml}</div>` + offHtml;
   } else {
     let rows = [];
     if (S.bellsTab === 'short' && d.shortened_bells) {
@@ -1973,7 +2028,7 @@ function renderBells() {
       </div>`).join('')}</div>`;
   }
 
-  return `<div class="seg">${tabs.map(t => `<button class="${S.bellsTab === t[0] ? 'on' : ''}" data-bells-tab="${t[0]}">${t[1]}</button>`).join('')}</div>${content}`;
+  return `<div class="seg scroll-seg">${tabs.map(t => `<button class="${S.bellsTab === t[0] ? 'on' : ''}" data-bells-tab="${t[0]}">${t[1]}</button>`).join('')}</div>${content}`;
 }
 
 function buildAbsentPickerHtml() {

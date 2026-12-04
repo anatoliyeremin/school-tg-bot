@@ -16,6 +16,10 @@ from src.bot.handlers.admin_ops import broadcast_day_substitutions
 from src.config import Config
 from src.db.repository import SchoolRepository, format_feedback_markdown
 from src.domain.bells import get_day_bells, global_to_shift_lesson
+from src.domain.school1_2026_2027 import (
+    OFFICIAL_SCHOOL1_CANTEEN_2026_2027,
+    get_school1_calendar_payload,
+)
 from src.domain.constants import (
     DAY_NAMES_RU,
     DAY_SHORT_RU,
@@ -473,6 +477,8 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
                 "shortened": shortened.model_dump() if shortened else None,
                 "shortened_bells": sh_list,
                 "canteen": [c.model_dump() for c in canteen],
+                "calendar": get_school1_calendar_payload(date_str or None),
+                "official_canteen": OFFICIAL_SCHOOL1_CANTEEN_2026_2027,
             }
         )
 
@@ -603,6 +609,14 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
                 "shablon_empty.xlsx",
                 "📄 Пустой Excel-шаблон для заполнения.",
             )
+        if mode_norm == "school1":
+            school1_path = Path(__file__).resolve().parents[2] / "data" / "shablon_school1_2026_2027_real.xlsx"
+            if school1_path.exists():
+                return (
+                    school1_path.read_bytes(),
+                    "shablon_school1_2026_2027_real.xlsx",
+                    "📥 Реальный пакет данных МБОУ «СОШ № 1 им. Ю.Г. Созонова» на 2026–2027 уч. год (45 классов).",
+                )
         if mode_norm == "current":
             classes = await repo.get_classes()
             if classes:
