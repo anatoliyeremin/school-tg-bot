@@ -6,11 +6,16 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from src.domain.constants import DAY_SHORT_RU
 from src.domain.models import BotUser
 
+COP_HMAO_URL = "https://cop.admhmao.ru/"
+
 
 def build_main_menu(user: BotUser, webapp_url: str | None = None) -> ReplyKeyboardMarkup:
     rows: list[list[KeyboardButton]] = []
+    top_row: list[KeyboardButton] = []
     if webapp_url:
-        rows.append([KeyboardButton(text="📱 Открыть приложение", web_app=WebAppInfo(url=webapp_url))])
+        top_row.append(KeyboardButton(text="📱 Открыть приложение", web_app=WebAppInfo(url=webapp_url)))
+    top_row.append(KeyboardButton(text="📘 ЦОП ХМАО", web_app=WebAppInfo(url=COP_HMAO_URL)))
+    rows.append(top_row)
     rows.extend([
         [KeyboardButton(text="📅 Сегодня"), KeyboardButton(text="📆 Завтра"), KeyboardButton(text="🗓 На неделю")],
         [KeyboardButton(text="🔎 Классы / Учителя / Кабинеты"), KeyboardButton(text="🏫 Вся школа")],
@@ -19,13 +24,21 @@ def build_main_menu(user: BotUser, webapp_url: str | None = None) -> ReplyKeyboa
     if user.role == "teacher" or user.teacher_name:
         rows.append([KeyboardButton(text="⚙️ Мой метод. день (предпочтения)")])
     if user.is_admin:
-        rows.append([KeyboardButton(text="📂 Данные (Excel)"), KeyboardButton(text="🚀 Сгенерировать сетку")])
-        rows.append([KeyboardButton(text="🩺 Оперативные замены"), KeyboardButton(text="⏱ Сокращенный день")])
-        rows.append([KeyboardButton(text="🎛 Настройки солвера"), KeyboardButton(text="👤 Сменить роль")])
+        rows.append([KeyboardButton(text="📅 Расписание на день"), KeyboardButton(text="🗓 Годовое расписание")])
+        rows.append([KeyboardButton(text="👤 Сменить роль")])
     else:
         rows.append([KeyboardButton(text="🔔 Уведомления"), KeyboardButton(text="👤 Сменить роль")])
 
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
+def build_year_menu_keyboard() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="📂 Данные и Excel", callback_data="year:data")
+    kb.button(text="🎛 Настройки солвера", callback_data="year:settings")
+    kb.button(text="🚀 Сгенерировать годовую сетку", callback_data="year:generate")
+    kb.adjust(1)
+    return kb.as_markup()
 
 
 def build_role_keyboard(is_admin: bool, webapp_url: str | None = None) -> InlineKeyboardMarkup:

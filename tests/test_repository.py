@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any, cast
+
 import aiosqlite
 import pytest
 
@@ -7,7 +9,18 @@ from src.bot.app import create_dispatcher, run_polling_with_retry
 from src.config import Config
 from src.data.school_seed import build_seed_data
 from src.db.repository import SchoolRepository, format_feedback_markdown
-from src.domain.models import BotUser, CurriculumItem, DailyOverride, FeedbackItem, Room, SchoolClass, ShortenedDayConfig, SolverSettings, Teacher
+from src.domain.models import (
+    BotUser,
+    CurriculumItem,
+    DailyOverride,
+    FeedbackItem,
+    Room,
+    ScheduledLesson,
+    SchoolClass,
+    ShortenedDayConfig,
+    SolverSettings,
+    Teacher,
+)
 from src.services.schedule_view import get_effective_day_schedule
 from src.solver.scheduler import solve_schedule
 
@@ -234,3 +247,222 @@ async def test_maintain_auto_tunnel_recovers_url_and_menu_button(tmp_path) -> No
     assert mw.webapp_url == "https://recovered.trycloudflare.com"
     assert menu_calls == ["https://recovered.trycloudflare.com"]
     assert fake_proc.terminated is True
+
+
+@pytest.mark.asyncio
+async def test_resilient_session_and_retry_backoff_closes_session(monkeypatch) -> None:
+    import asyncio
+    import socket
+
+    from src.bot.app import ResilientAiohttpSession, run_polling_with_retry
+
+    session = ResilientAiohttpSession(force_ipv4=True)
+    assert session._connector_init["family"] == socket.AF_INET
+    assert session._connector_init["ttl_dns_cache"] == 30
+    assert session._trust_env is True
+    client = await session.create_session()
+    assert client.trust_env is True
+    await session.close()
+    assert client.closed is True
+
+    http_proxy_session = ResilientAiohttpSession(proxy="http://127.0.0.1:8888")
+    assert http_proxy_session._http_proxy == "http://127.0.0.1:8888"
+    assert http_proxy_session._trust_env is False
+    await http_proxy_session.close()
+
+    class _FlakyDP:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def start_polling(self, bot) -> None:
+            self.calls += 1
+            if self.calls <= 2:
+                raise OSError("temporary disconnect")
+
+    class _SessionStub:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        async def close(self) -> None:
+            self.close_calls += 1
+
+    class _BotWithSession:
+        def __init__(self) -> None:
+            self.session = _SessionStub()
+
+        async def set_chat_menu_button(self, **kwargs) -> None:
+            return None
+
+    recorded_delays: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        recorded_delays.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+    dp = _FlakyDP()
+    bot = _BotWithSession()
+    await run_polling_with_retry(cast(Any, dp), cast(Any, bot), webapp_url=None, retry_delays=(0.01, 0.02, 0.05))
+
+    assert dp.calls == 3
+    assert bot.session.close_calls == 2
+    assert recorded_delays == [0.01, 0.02]
+
+
+@pytest.mark.asyncio
+async def test_repository_wal_indexes_counts_and_close_reopen(tmp_path) -> None:
+    db_path = tmp_path / "perf.db"
+    repo = SchoolRepository(db_path)
+    await repo.init_db()
+    try:
+        async with repo._conn() as db:
+            async with db.execute("PRAGMA journal_mode") as cur:
+                mode_row = await cur.fetchone()
+            assert mode_row is not None and str(mode_row[0]).lower() == "wal"
+
+            async with db.execute("SELECT name FROM sqlite_master WHERE type = 'index'") as cur:
+                idx_names = {str(r[0]) for r in await cur.fetchall()}
+
+        expected_indexes = {
+            "idx_curriculum_class",
+            "idx_master_teacher1",
+            "idx_master_teacher2",
+            "idx_master_room1",
+            "idx_master_room2",
+        }
+        assert expected_indexes <= idx_names
+
+        async with aiosqlite.connect(db_path) as check_db:
+            async with check_db.execute("PRAGMA journal_mode") as cur:
+                persisted_mode = await cur.fetchone()
+            assert persisted_mode is not None and str(persisted_mode[0]).lower() == "wal"
+
+        c_lessons_0 = await repo.count_master_lessons()
+        c_users_0 = await repo.count_users()
+        assert type(c_lessons_0) is int and c_lessons_0 == 0
+        assert type(c_users_0) is int and c_users_0 == 0
+
+        await repo.replace_school_data(
+            [SchoolClass(name="5А")],
+            [Room(number="201", floor=2, room_type="general")],
+            [Teacher(name="Иванова", subjects=["Матем."], home_room="201")],
+            [],
+        )
+        await repo.save_master_schedule(
+            [
+                ScheduledLesson(day=0, global_slot=1, class_name="5А", subject="Матем.", teacher_1="Иванова", room_1="201"),
+                ScheduledLesson(day=0, global_slot=2, class_name="5А", subject="Матем.", teacher_1="Иванова", room_1="201"),
+            ],
+            [],
+        )
+        await repo.upsert_user(BotUser(user_id=10, role="admin", is_admin=True))
+        await repo.upsert_user(BotUser(user_id=20, role="student", class_name="5А", is_admin=False))
+        await repo.upsert_user(BotUser(user_id=20, role="student", class_name="5А", is_admin=False))
+
+        assert await repo.count_master_lessons() == 2
+        assert await repo.count_users() == 2
+        assert repo._db is not None
+
+        await repo.close()
+        assert repo._db is None
+        assert repo._db_loop is None
+
+        # Idempotent second close
+        await repo.close()
+        assert repo._db is None
+
+        # Subsequent operations lazily reopen the persistent connection cleanly
+        assert await repo.count_master_lessons() == 2
+        assert repo._db is not None
+        assert await repo.count_users() == 2
+        assert [c.name for c in await repo.get_classes()] == ["5А"]
+    finally:
+        await repo.close()
+
+
+@pytest.mark.asyncio
+async def test_get_effective_day_schedule_reuses_preloaded_kwargs(tmp_path, monkeypatch) -> None:
+    db_path = tmp_path / "preloaded_effective.db"
+    repo = SchoolRepository(db_path)
+    await repo.init_db()
+    try:
+        cls_list = [SchoolClass(name="5А")]
+        await repo.replace_school_data(
+            cls_list,
+            [Room(number="201", floor=2, room_type="general"), Room(number="202", floor=2, room_type="general")],
+            [
+                Teacher(name="Иванова", subjects=["Матем."], home_room="201"),
+                Teacher(name="Петрова", subjects=["Рус.яз."], home_room="202"),
+            ],
+            [],
+        )
+        await repo.save_master_schedule(
+            [
+                ScheduledLesson(day=0, global_slot=1, class_name="5А", subject="Матем.", teacher_1="Иванова", room_1="201"),
+                ScheduledLesson(day=0, global_slot=2, class_name="5А", subject="Рус.яз.", teacher_1="Петрова", room_1="202"),
+            ],
+            [],
+        )
+        # Store different data in DB so we verify preloaded kwargs bypass DB reads and win
+        date_str = "2026-12-07"
+        await repo.save_daily_override(
+            DailyOverride(date_str=date_str, class_name="5А", day=0, global_slot=1, action="cancel", subject="Матем.")
+        )
+        await repo.set_shortened_day(ShortenedDayConfig(date_str=date_str, lesson_minutes=25, max_lessons=1))
+
+        calls: list[str] = []
+
+        async def _unexpected_overrides(d: str):
+            calls.append(f"overrides:{d}")
+            return []
+
+        async def _unexpected_shortened(d: str):
+            calls.append(f"shortened:{d}")
+            return None
+
+        async def _unexpected_classes():
+            calls.append("classes")
+            return []
+
+        monkeypatch.setattr(repo, "get_daily_overrides", _unexpected_overrides)
+        monkeypatch.setattr(repo, "get_shortened_day", _unexpected_shortened)
+        monkeypatch.setattr(repo, "get_classes", _unexpected_classes)
+
+        # Explicit shortened=None must NOT fall back to DB shortened row
+        eff_plain, bells_plain, sh_plain = await get_effective_day_schedule(
+            repo,
+            date_str,
+            overrides=[],
+            shortened=None,
+            classes=cls_list,
+        )
+        assert calls == []
+        assert sh_plain is None
+        assert bells_plain[1].time_range == "08:00–08:40"
+        assert [(l.global_slot, l.subject) for l in eff_plain] == [(1, "Матем."), (2, "Рус.яз.")]
+
+        # Preloaded override + shortened config are reused directly
+        custom_ov = DailyOverride(
+            date_str=date_str,
+            class_name="5А",
+            day=0,
+            global_slot=1,
+            action="replace",
+            subject="История",
+            new_teacher_1="Петрова",
+            new_room_1="202",
+        )
+        custom_sh = ShortenedDayConfig(date_str=date_str, lesson_minutes=30, max_lessons=1)
+        eff_custom, bells_custom, sh_custom = await get_effective_day_schedule(
+            repo,
+            date_str,
+            overrides=[custom_ov],
+            shortened=custom_sh,
+            classes={"5А": cls_list[0]},
+        )
+        assert calls == []
+        assert sh_custom == custom_sh
+        assert bells_custom[1].time_range == "08:00–08:30"
+        assert [(l.global_slot, l.subject) for l in eff_custom] == [(1, "История")]
+        assert eff_custom[0].is_substituted is True
+    finally:
+        await repo.close()

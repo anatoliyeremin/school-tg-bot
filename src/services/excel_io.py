@@ -5,13 +5,15 @@ import io
 import zipfile
 from dataclasses import dataclass, field
 
+from datetime import datetime
+
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from src.data.school_seed import build_seed_data
-from src.domain.bells import get_day_bells
+from src.domain.bells import BellSlot, get_day_bells
 from src.domain.constants import DAY_NAMES_RU, ROOM_TYPES, get_shift_for_grade, parse_grade_from_class_name
 from src.domain.models import (
     CanteenAssignment,
@@ -24,6 +26,7 @@ from src.domain.models import (
     SolverSettings,
     Teacher,
 )
+from src.services.schedule_view import _format_subject_pair
 
 _DAY_TO_INDEX: dict[str, int] = {
     "0": 0, "пн": 0, "понедельник": 0,
@@ -136,7 +139,7 @@ def generate_template_workbook(
         ("Лист «Классы»", "Укажите названия классов (например 5А, 6Б, 10В). Смена (5,9,10,11 -> 1; 6,7,8 -> 2) и макс. уроков/день определяются автоматически."),
         ("Лист «Кабинеты»", "Номер кабинета, этаж, основной тип (general, gym, chemistry, physics, informatics, technology, foreign_lang, music, art, biology, obzr), доп. типы через запятую, вместимость (классов одновременно)."),
         ("Лист «Учителя»", "ФИО, предметы, закреплённый кабинет, макс. часов/день, желаемый выходной (Пн–Пт), лёгкие дни, недоступные дни, предпочт. смена, макс. часов/неделю, классное руководство."),
-        ("Лист «Учебный_план»", "Класс, предмет, часов/неделю, Учитель 1, Деление (Да/Нет), Учитель 2, Пара (Да/Нет), Макс. в день, Фикс. день (Пн–Пт), Фикс. слот (1..13), Обяз_кабинет_1, Обяз_кабинет_2."),
+        ("Лист «Учебный_план»", "Класс, предмет, часов/неделю, Учитель 1, Деление (Да/Нет), Учитель 2, Пара (Да/Нет), Макс. в день, Фикс. день (Пн–Пт), Фикс. слот (1..13), Обяз_кабинет_1, Обяз_кабинет_2, Предмет_2 (для 2-й подгруппы, если отличается)."),
         ("Лист «Настройки»", "sanpin_enabled (Да/Нет), canteen_tables (число столов в столовой, по умолч. 8), solver_time_limit (сек)."),
     ]
     for r_idx, (title, desc) in enumerate(instructions, start=1):
@@ -228,7 +231,7 @@ def generate_template_workbook(
     cur_headers = [
         "Класс", "Предмет", "Часов_в_неделю", "Учитель_1", "Деление",
         "Учитель_2", "Пара", "Макс_в_день", "Фикс_день", "Фикс_слот",
-        "Обяз_кабинет_1", "Обяз_кабинет_2",
+        "Обяз_кабинет_1", "Обяз_кабинет_2", "Предмет_2",
     ]
     ws_cur.append(cur_headers)
     _style_header_row(ws_cur, 1, len(cur_headers))
@@ -240,6 +243,7 @@ def generate_template_workbook(
     if has_data:
         day_short = {0: "Пн", 1: "Вт", 2: "Ср", 3: "Чт", 4: "Пт"}
         for item in curriculum:
+            subj_2_val = item.subject_2 if (item.subject_2 and item.subject_2 != item.subject) else ""
             ws_cur.append([
                 item.class_name,
                 item.subject,
@@ -253,10 +257,12 @@ def generate_template_workbook(
                 item.fixed_slot if item.fixed_slot is not None else "",
                 item.required_room_1 or "",
                 item.required_room_2 or "",
+                subj_2_val,
             ])
     else:
-        ws_cur.append(["5А", "Рус.яз.", 5, "Иванова Е.А.", "Нет", "", "Нет", 2, "", "", "", ""])
+        ws_cur.append(["5А", "Рус.яз.", 5, "Иванова Е.А.", "Нет", "", "Нет", 2, "", "", "", "", ""])
     _auto_fit_columns(ws_cur)
+    ws_cur.column_dimensions["M"].width = max(ws_cur.column_dimensions["M"].width or 0, 16)
 
     # 5. Настройки
     ws_cfg = wb.create_sheet("Настройки")
@@ -348,9 +354,9 @@ def _parse_rows_into_result(
                 continue
             try:
                 cls_name = str(row[0]).strip()
-                subj = str(row[1]).strip()
+                subj = str(row[1] or "").strip()
                 hrs = int(row[2])
-                t1 = str(row[3]).strip()
+                t1 = str(row[3] or "").strip()
                 is_split = _parse_bool(row[4]) if len(row) > 4 else False
                 t2 = str(row[5]).strip() if len(row) > 5 and str(row[5] or "").strip() else None
                 is_paired = _parse_bool(row[6]) if len(row) > 6 else False
@@ -359,6 +365,26 @@ def _parse_rows_into_result(
                 f_slot = int(row[9]) if len(row) > 9 and str(row[9] or "").strip() else None
                 req_r1 = str(row[10]).strip() if len(row) > 10 and str(row[10] or "").strip() else None
                 req_r2 = str(row[11]).strip() if len(row) > 11 and str(row[11] or "").strip() else None
+                raw_subj2 = str(row[12]).strip() if len(row) > 12 and str(row[12] or "").strip() else None
+
+                if raw_subj2 is not None:
+                    if raw_subj2 != subj:
+                        subj2 = raw_subj2
+                        is_split = True
+                    else:
+                        subj2 = subj if is_split else None
+                elif "/" in subj and subj.strip().upper() != "Ф/К":
+                    part1, part2 = subj.split("/", 1)
+                    p1, p2 = part1.strip(), part2.strip()
+                    if len(p1) >= 2 and len(p2) >= 2:
+                        subj = p1
+                        subj2 = p2
+                        is_split = True
+                    else:
+                        subj2 = subj if is_split else None
+                else:
+                    subj2 = subj if is_split else None
+
                 res.curriculum.append(
                     CurriculumItem(
                         class_name=cls_name,
@@ -367,7 +393,7 @@ def _parse_rows_into_result(
                         teacher_1=t1,
                         is_split=is_split,
                         teacher_2=t2,
-                        subject_2=subj if is_split else None,
+                        subject_2=subj2,
                         is_paired=is_paired,
                         max_per_day=max_day,
                         fixed_day=f_day,
@@ -479,14 +505,15 @@ def _short_teacher(name: str | None) -> str:
 
 def _format_cell_lesson(les: ScheduledLesson) -> tuple[str, str]:
     """Return (top_line: bold subject + room, bottom_line: teacher(s))."""
+    subj_txt = _format_subject_pair(les.subject, les.subject_2, les.is_split)
     if les.is_split and les.teacher_2:
         rooms = f"{les.room_1}/{les.room_2}" if les.room_2 and les.room_2 != les.room_1 else les.room_1
-        top = f"{les.subject} {rooms}".strip()
+        top = f"{subj_txt} {rooms}".strip()
         t1 = les.teacher_1.split()[0] if les.teacher_1 else ""
         t2 = les.teacher_2.split()[0] if les.teacher_2 else ""
         bottom = f"{t1} / {t2}".strip(" /")
         return top, bottom
-    top = f"{les.subject} {les.room_1}".strip()
+    top = f"{subj_txt} {les.room_1}".strip()
     return top, _short_teacher(les.teacher_1)
 
 
@@ -775,7 +802,8 @@ def export_schedule_workbook(
                     les = lessons_map.get((cls.name, d, s))
                     if les:
                         rooms_txt = f"{les.room_1}/{les.room_2}" if (les.is_split and les.room_2 and les.room_2 != les.room_1) else les.room_1
-                        cell.value = f"{les.subject}  {rooms_txt}".strip()
+                        subj_txt = _format_subject_pair(les.subject, les.subject_2, les.is_split)
+                        cell.value = f"{subj_txt}  {rooms_txt}".strip()
                         cell.font = Font(size=9, bold=_is_vd_subject(les.subject), color="111827")
                         if les.is_substituted:
                             cell.fill = _WARN_FILL
@@ -883,16 +911,13 @@ def export_schedule_workbook(
     return buf.getvalue()
 
 
-def export_substitutions_workbook(
+def _fill_substitutions_sheet(
+    ws,
     date_str: str,
     overrides: list[DailyOverride],
     absent_teachers: list[str],
     shortened_cfg: ShortenedDayConfig | None = None,
-) -> bytes:
-    """Export printable daily substitution sheet (.xlsx)."""
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Лист замен"
+) -> None:
     ws.cell(row=1, column=1, value=f"Лист замен и изменений на {date_str}").font = Font(bold=True, size=14)
     if absent_teachers:
         ws.cell(row=2, column=1, value=f"Отсутствующие учителя: {', '.join(absent_teachers)}")
@@ -930,13 +955,216 @@ def export_substitutions_workbook(
             shift,
             local_slot,
             action_ru.get(ov.action, ov.action),
-            ov.subject or "",
+            _format_subject_pair(ov.subject, ov.subject_2, ov.is_split),
             t_str,
             r_str,
             ov.reason,
         ])
 
     _auto_fit_columns(ws)
+
+
+def export_substitutions_workbook(
+    date_str: str,
+    overrides: list[DailyOverride],
+    absent_teachers: list[str],
+    shortened_cfg: ShortenedDayConfig | None = None,
+) -> bytes:
+    """Export printable daily substitution sheet (.xlsx)."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Лист замен"
+    _fill_substitutions_sheet(ws, date_str, overrides, absent_teachers, shortened_cfg)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def export_day_schedule_workbook(
+    date_str: str,
+    lessons: list[ScheduledLesson],
+    bells: dict[int, BellSlot],
+    classes: list[SchoolClass],
+    overrides: list[DailyOverride],
+    absent_teachers: list[str],
+    shortened_cfg: ShortenedDayConfig | None = None,
+) -> bytes:
+    """Export complete effective schedule for a single date (.xlsx): 1 смена, 2 смена, Изменения."""
+    wb = Workbook()
+    ws_s1 = wb.active
+    ws_s1.title = "1 смена"
+
+    if lessons:
+        wd = lessons[0].day
+    else:
+        try:
+            wd = min(4, max(0, datetime.strptime(date_str.strip(), "%Y-%m-%d").weekday()))
+        except ValueError:
+            wd = 0
+    day_label = DAY_NAMES_RU[wd]
+    short_label = (
+        f" · СОКРАЩЁННЫЙ ДЕНЬ ({shortened_cfg.lesson_minutes} мин, до {shortened_cfg.max_lessons} ур.)"
+        if shortened_cfg
+        else ""
+    )
+
+    lessons_map: dict[tuple[str, int], ScheduledLesson] = {
+        (l.class_name, l.global_slot): l for l in lessons
+    }
+    subj_font = Font(bold=True, size=9.5, color="111827")
+    teach_font = Font(size=8.5, color="4B5563")
+    num_font = Font(bold=True, size=9.5, color="1F2937")
+    time_font = Font(size=8.5, color="374151")
+
+    def fill_day_shift(ws, shift: int) -> None:
+        shift_classes = sorted(
+            [c for c in classes if c.shift == shift],
+            key=lambda c: (c.grade, c.name),
+        )
+        grades_lbl = "5, 9, 10, 11 классы" if shift == 1 else "6, 7, 8 классы"
+        total_cols = max(3, 2 + len(shift_classes))
+
+        banner = ws.cell(
+            row=1,
+            column=1,
+            value=f"{shift} СМЕНА — РАСПИСАНИЕ НА {date_str} ({day_label.upper()}, {grades_lbl}){short_label}",
+        )
+        banner.fill = _HEADER_FILL
+        banner.font = Font(color="FFFFFF", bold=True, size=12.5)
+        banner.alignment = Alignment(horizontal="center", vertical="center")
+        for c in range(2, total_cols + 1):
+            ws.cell(row=1, column=c).fill = _HEADER_FILL
+        _safe_merge(ws, 1, 1, 1, total_cols)
+        ws.row_dimensions[1].height = 28
+
+        if not shift_classes:
+            ws.cell(row=2, column=1, value="Нет классов в этой смене").font = Font(italic=True, color="6B7280")
+            return
+
+        p_lbl = ws.cell(row=2, column=1, value="Параллели")
+        p_lbl.fill = _SUBHEADER_FILL
+        p_lbl.font = Font(bold=True, size=9, color="374151")
+        p_lbl.alignment = Alignment(horizontal="center", vertical="center")
+        ws.cell(row=2, column=2).fill = _SUBHEADER_FILL
+        _safe_merge(ws, 2, 2, 1, 2)
+        _apply_region_border(ws, 2, 2, 1, 2)
+
+        col_idx = 3
+        grade_idx = 0
+        distinct_grades: list[int] = []
+        for cls in shift_classes:
+            if not distinct_grades or distinct_grades[-1] != cls.grade:
+                distinct_grades.append(cls.grade)
+        for g in distinct_grades:
+            group_cols = [c for c in shift_classes if c.grade == g]
+            start_c = col_idx
+            end_c = col_idx + len(group_cols) - 1
+            fill = _PARALLEL_FILLS[grade_idx % len(_PARALLEL_FILLS)]
+            cell = ws.cell(row=2, column=start_c, value=f"{g} классы")
+            cell.fill = fill
+            cell.font = Font(bold=True, size=10, color="1F2937")
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            for cc in range(start_c, end_c + 1):
+                ws.cell(row=2, column=cc).fill = fill
+                ws.cell(row=2, column=cc).border = _BORDER
+            _safe_merge(ws, 2, 2, start_c, end_c)
+            col_idx = end_c + 1
+            grade_idx += 1
+        ws.row_dimensions[2].height = 22
+
+        for i, h in enumerate(["№", "Время"], start=1):
+            hc = ws.cell(row=3, column=i, value=h)
+            hc.fill = _SUBHEADER_FILL
+            hc.font = Font(bold=True, size=10, color="111827")
+            hc.alignment = Alignment(horizontal="center", vertical="center")
+            hc.border = _BORDER
+        for c_offset, cls in enumerate(shift_classes):
+            cc = ws.cell(row=3, column=3 + c_offset, value=cls.name)
+            cc.fill = _SUBHEADER_FILL
+            cc.font = Font(bold=True, size=11, color="111827")
+            cc.alignment = Alignment(horizontal="center", vertical="center")
+            cc.border = _BORDER
+        ws.row_dimensions[3].height = 24
+        ws.freeze_panes = "C4"
+
+        if shortened_cfg is not None:
+            if shift == 1:
+                slot_range = list(range(1, shortened_cfg.max_lessons + 1))
+            else:
+                slot_range = list(range(8, 8 + shortened_cfg.max_lessons))
+        else:
+            slot_range = list(range(1, 9)) if shift == 1 else list(range(7, 14))
+
+        row_cursor = 4
+        for slot_pos, s in enumerate(slot_range):
+            top_r = row_cursor
+            bot_r = row_cursor + 1
+            is_last_slot = slot_pos == len(slot_range) - 1
+            local_num = s if shift == 1 else (s - 7)
+            b = bells.get(s)
+
+            c_num = ws.cell(row=top_r, column=1, value=f"{local_num}.")
+            c_num.font = num_font
+            c_num.alignment = Alignment(horizontal="center", vertical="center")
+            _safe_merge(ws, top_r, bot_r, 1, 1)
+
+            c_time = ws.cell(row=top_r, column=2, value=b.time_range if b else "")
+            c_time.font = time_font
+            c_time.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            _safe_merge(ws, top_r, bot_r, 2, 2)
+
+            for c_offset, cls in enumerate(shift_classes):
+                col_n = 3 + c_offset
+                les = lessons_map.get((cls.name, s))
+                top_cell = ws.cell(row=top_r, column=col_n)
+                bot_cell = ws.cell(row=bot_r, column=col_n)
+                if les:
+                    top_txt, bot_txt = _format_cell_lesson(les)
+                    top_cell.value = top_txt
+                    bot_cell.value = bot_txt
+                    top_cell.font = subj_font
+                    bot_cell.font = teach_font
+                    if les.is_substituted:
+                        fill = _WARN_FILL
+                    elif _is_vd_subject(les.subject):
+                        fill = _VD_FILL
+                    else:
+                        fill = _ALT_FILL if slot_pos % 2 == 1 else None
+                else:
+                    top_cell.value = ""
+                    bot_cell.value = ""
+                    fill = _ALT_FILL if slot_pos % 2 == 1 else None
+
+                if fill is not None:
+                    top_cell.fill = fill
+                    bot_cell.fill = fill
+                top_cell.alignment = Alignment(horizontal="center", vertical="bottom", wrap_text=True)
+                bot_cell.alignment = Alignment(horizontal="center", vertical="top", wrap_text=True)
+
+            ws.row_dimensions[top_r].height = 17
+            ws.row_dimensions[bot_r].height = 15
+            _apply_region_border(
+                ws,
+                top_r,
+                bot_r,
+                1,
+                total_cols,
+                bottom_side=_MED_DARK if is_last_slot else None,
+            )
+            row_cursor += 2
+
+        ws.column_dimensions["A"].width = 4.5
+        ws.column_dimensions["B"].width = 13.0
+        for c_offset in range(len(shift_classes)):
+            ws.column_dimensions[get_column_letter(3 + c_offset)].width = 16.5
+        _configure_landscape_print(ws, title_rows="1:3")
+
+    fill_day_shift(ws_s1, 1)
+    ws_s2 = wb.create_sheet("2 смена")
+    fill_day_shift(ws_s2, 2)
+    ws_chg = wb.create_sheet("Изменения")
+    _fill_substitutions_sheet(ws_chg, date_str, overrides, absent_teachers, shortened_cfg)
+
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

@@ -128,6 +128,8 @@ def rank_substitute_candidates(
             continue
         if lesson.day in t.unavailable_days:
             continue
+        if f"{lesson.day}:{lesson.global_slot}" in t.unavailable_slots:
+            continue
 
         same_subj = target_subject in t.subjects
         same_shift = t.name in in_shift
@@ -193,6 +195,35 @@ def build_replace_override(
         new_room_2=sub_room_2 if lesson.is_split else None,
         original_slot=lesson.global_slot,
         reason=reason,
+    )
+
+
+def build_room_change_override(
+    date_str: str,
+    lesson: ScheduledLesson,
+    *,
+    new_room_1: str | None = None,
+    new_room_2: str | None = None,
+    reason: str = "",
+) -> DailyOverride:
+    """Build a 'replace' DailyOverride that updates room(s) while preserving subject and teachers."""
+    r1 = (new_room_1.strip() if new_room_1 is not None else "") or lesson.room_1
+    r2 = ((new_room_2.strip() if new_room_2 is not None else "") or lesson.room_2) if lesson.is_split else None
+    return DailyOverride(
+        date_str=date_str,
+        class_name=lesson.class_name,
+        day=lesson.day,
+        global_slot=lesson.global_slot,
+        action="replace",
+        subject=lesson.subject,
+        subject_2=lesson.subject_2,
+        is_split=lesson.is_split,
+        new_teacher_1=lesson.teacher_1,
+        new_room_1=r1,
+        new_teacher_2=lesson.teacher_2 if lesson.is_split else None,
+        new_room_2=r2,
+        original_slot=lesson.global_slot,
+        reason=reason.strip() or "Смена кабинета",
     )
 
 
@@ -540,6 +571,8 @@ def rank_candidates_for_lessons(
         for les in ordered:
             if t.name in busy_by_slot.get(les.global_slot, set()):
                 continue
+            if f"{les.day}:{les.global_slot}" in t.unavailable_slots:
+                continue
             subj = (les.subject_2 or les.subject) if (for_group == 2 and les.is_split) else les.subject
             excl = (
                 {les.room_2}
@@ -707,6 +740,7 @@ def validate_and_build_swap(
     slot_b: int,
     effective_lessons: list[ScheduledLesson],
     rooms: list[Room],
+    teachers: list[Teacher] | None = None,
 ) -> tuple[bool, list[DailyOverride], list[str]]:
     """
     Swap two lessons (`slot_a` <-> `slot_b`) of `class_name` on `date_str`.
@@ -729,18 +763,35 @@ def validate_and_build_swap(
     shift = get_shift_for_grade(parse_grade_from_class_name(class_name))
     loc_a = slot_a if shift == 1 else (slot_a - 7)
     loc_b = slot_b if shift == 1 else (slot_b - 7)
+    teacher_map = {t.name: t for t in teachers} if teachers else {}
+
+    def _check_teacher_at_slot(
+        teacher_name: str | None,
+        busy_set: set[str],
+        day_idx: int,
+        target_slot: int,
+        target_loc: int,
+    ) -> None:
+        if not teacher_name:
+            return
+        if teacher_name in busy_set:
+            conflicts.append(f"{teacher_name} занят на {target_loc}-м уроке")
+            return
+        t_obj = teacher_map.get(teacher_name)
+        if t_obj is not None and (
+            day_idx in t_obj.unavailable_days or f"{day_idx}:{target_slot}" in t_obj.unavailable_slots
+        ):
+            conflicts.append(f"{teacher_name} недоступен на {target_loc}-м уроке")
 
     busy_b = _busy_teachers_at_slot(others, slot_b)
-    if les_a.teacher_1 in busy_b:
-        conflicts.append(f"{les_a.teacher_1} занят на {loc_b}-м уроке")
-    if les_a.is_split and les_a.teacher_2 and les_a.teacher_2 in busy_b:
-        conflicts.append(f"{les_a.teacher_2} занят на {loc_b}-м уроке")
+    _check_teacher_at_slot(les_a.teacher_1, busy_b, les_a.day, slot_b, loc_b)
+    if les_a.is_split and les_a.teacher_2:
+        _check_teacher_at_slot(les_a.teacher_2, busy_b, les_a.day, slot_b, loc_b)
 
     busy_a = _busy_teachers_at_slot(others, slot_a)
-    if les_b.teacher_1 in busy_a:
-        conflicts.append(f"{les_b.teacher_1} занят на {loc_a}-м уроке")
-    if les_b.is_split and les_b.teacher_2 and les_b.teacher_2 in busy_a:
-        conflicts.append(f"{les_b.teacher_2} занят на {loc_a}-м уроке")
+    _check_teacher_at_slot(les_b.teacher_1, busy_a, les_b.day, slot_a, loc_a)
+    if les_b.is_split and les_b.teacher_2:
+        _check_teacher_at_slot(les_b.teacher_2, busy_a, les_b.day, slot_a, loc_a)
 
     ra_1 = pick_free_room_for_slot(les_a.subject, les_a.room_1, others, slot_b, rooms)
     ra_2 = (

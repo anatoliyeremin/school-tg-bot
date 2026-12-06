@@ -46,7 +46,7 @@ HASH_FILE=".venv/.req_hash"
 NEED_INSTALL=0
 
 if [[ ! -f "$HASH_FILE" ]] || [[ "$(cat "$HASH_FILE")" != "$REQ_HASH" ]]; then
-  if .venv/bin/python -c "import aiogram, aiohttp, certifi, ortools, openpyxl, aiosqlite, pydantic, dotenv" >/dev/null 2>&1; then
+  if .venv/bin/python -c "import aiogram, aiohttp, certifi, ortools, openpyxl, aiosqlite, pydantic, dotenv, reportlab" >/dev/null 2>&1; then
     echo "$REQ_HASH" > "$HASH_FILE"
   else
     NEED_INSTALL=1

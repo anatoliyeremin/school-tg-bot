@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -64,6 +65,7 @@ class Teacher(BaseModel):
     preferred_day_off: int | None = None
     preferred_light_days: list[int] = Field(default_factory=list)
     unavailable_days: list[int] = Field(default_factory=list)
+    unavailable_slots: list[str] = Field(default_factory=list)
     preferred_shift: int | None = None  # 1, 2, or None
 
     @model_validator(mode="after")
@@ -77,10 +79,55 @@ class Teacher(BaseModel):
             self.max_hours_per_week = None
         self.preferred_light_days = sorted({d for d in self.preferred_light_days if 0 <= d <= 4})
         self.unavailable_days = sorted({d for d in self.unavailable_days if 0 <= d <= 4})
+        norm_slots: set[tuple[int, int]] = set()
+        for raw in self.unavailable_slots:
+            text = str(raw).strip()
+            if ":" not in text:
+                continue
+            d_part, s_part = text.split(":", 1)
+            try:
+                d_val = int(d_part.strip())
+                s_val = int(s_part.strip())
+            except ValueError:
+                continue
+            if 0 <= d_val <= 4 and 1 <= s_val <= 13:
+                norm_slots.add((d_val, s_val))
+        self.unavailable_slots = [f"{d}:{s}" for d, s in sorted(norm_slots)]
         if self.preferred_day_off is not None and not (0 <= self.preferred_day_off <= 4):
             self.preferred_day_off = None
         if self.preferred_shift not in (1, 2):
             self.preferred_shift = None
+        return self
+
+
+class PlannedAbsence(BaseModel):
+    id: int | None = None
+    teacher_name: str
+    date_from: str
+    date_to: str
+    reason: str = "Отпуск"
+    created_at: str = ""
+
+    @model_validator(mode="after")
+    def _validate_dates(self) -> "PlannedAbsence":
+        self.teacher_name = self.teacher_name.strip()
+        self.date_from = self.date_from.strip()
+        self.date_to = self.date_to.strip()
+        self.reason = self.reason.strip() or "Отпуск"
+        self.created_at = self.created_at.strip()
+        try:
+            d_from = date.fromisoformat(self.date_from)
+            d_to = date.fromisoformat(self.date_to)
+        except ValueError as exc:
+            raise ValueError(
+                f"Некорректный формат даты (ожидается YYYY-MM-DD): {self.date_from}..{self.date_to}"
+            ) from exc
+        if self.date_from != d_from.isoformat() or self.date_to != d_to.isoformat():
+            raise ValueError(
+                f"Некорректный формат даты (ожидается YYYY-MM-DD): {self.date_from}..{self.date_to}"
+            )
+        if d_from > d_to:
+            raise ValueError(f"Дата начала ({self.date_from}) больше даты окончания ({self.date_to})")
         return self
 
 
@@ -223,3 +270,31 @@ class FeedbackItem(BaseModel):
     details: str = ""
     status: Literal["new", "planned", "done", "rejected"] = "new"
     admin_note: str = ""
+
+
+class BellPresetSlot(BaseModel):
+    global_slot: int
+    start: str
+    end: str
+    shift1_lesson: int | None = None
+    shift2_lesson: int | None = None
+    note: str = ""
+
+
+class BellPreset(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    is_builtin: bool = False
+    slots: list[BellPresetSlot] = Field(default_factory=list)
+    created_at: str = ""
+
+
+class KtpTopic(BaseModel):
+    id: int | None = None
+    class_name: str
+    subject: str
+    order_idx: int
+    topic: str
+    hours: int = 1
+    homework: str = ""

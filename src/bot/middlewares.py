@@ -34,8 +34,10 @@ class ContextMiddleware(BaseMiddleware):
             is_env_admin = tg_user.id in self.config.admin_ids
             if db_user is None:
                 # If ADMIN_IDS is empty (dev mode), first N users (AUTO_DEV_ADMINS) become admins automatically
-                all_users = await self.repo.get_all_users()
-                first_dev_admin = (not self.config.admin_ids) and len(all_users) < self.config.auto_dev_admins
+                first_dev_admin = (
+                    (not self.config.admin_ids)
+                    and (await self.repo.count_users()) < self.config.auto_dev_admins
+                )
                 is_admin = is_env_admin or first_dev_admin
                 db_user = BotUser(
                     user_id=tg_user.id,

@@ -49,6 +49,7 @@ def apply_overrides_and_shortened(
     overrides: list[DailyOverride],
     shortened_cfg: ShortenedDayConfig | None,
     classes_map: dict[str, SchoolClass] | None = None,
+    bells_map: dict[int, BellSlot] | None = None,
 ) -> tuple[list[ScheduledLesson], dict[int, BellSlot]]:
     """
     Combine master schedule for a weekday with DailyOverride actions and optional ShortenedDayConfig
@@ -56,6 +57,8 @@ def apply_overrides_and_shortened(
     """
     if not master_lessons and not overrides:
         day = 0
+        if bells_map is not None:
+            return [], bells_map
         bells = get_day_bells(
             day,
             lesson_minutes=shortened_cfg.lesson_minutes if shortened_cfg else None,
@@ -66,7 +69,7 @@ def apply_overrides_and_shortened(
 
     day = master_lessons[0].day if master_lessons else overrides[0].day
     grid: dict[tuple[str, int], ScheduledLesson] = {
-        (l.class_name, l.global_slot): l.model_copy(deep=True) for l in master_lessons
+        (l.class_name, l.global_slot): l.model_copy() for l in master_lessons
     }
 
     for ov in overrides:
@@ -112,8 +115,8 @@ def apply_overrides_and_shortened(
         elif ov.action in ("replace", "move_in"):
             existing = grid.get(key)
             subj = ov.subject or (existing.subject if existing else "Замена")
-            subj2 = ov.subject_2 or (existing.subject_2 if existing else None)
             is_split = ov.is_split if ov.subject else (existing.is_split if existing else False)
+            subj2 = (ov.subject_2 or (existing.subject_2 if existing else None)) if is_split else None
             grid[key] = ScheduledLesson(
                 day=ov.day,
                 global_slot=ov.global_slot,
@@ -123,8 +126,8 @@ def apply_overrides_and_shortened(
                 room_1=ov.new_room_1 or (existing.room_1 if existing else ""),
                 is_split=is_split,
                 subject_2=subj2,
-                teacher_2=ov.new_teacher_2 if ov.new_teacher_2 is not None else (existing.teacher_2 if existing else None),
-                room_2=ov.new_room_2 if ov.new_room_2 is not None else (existing.room_2 if existing else None),
+                teacher_2=(ov.new_teacher_2 if ov.new_teacher_2 is not None else (existing.teacher_2 if existing else None)) if is_split else None,
+                room_2=(ov.new_room_2 if ov.new_room_2 is not None else (existing.room_2 if existing else None)) if is_split else None,
                 curriculum_id=existing.curriculum_id if existing else None,
                 is_substituted=True,
                 substitution_note=ov.reason or ("Перенос" if ov.action == "move_in" else "Замена"),
@@ -133,11 +136,15 @@ def apply_overrides_and_shortened(
     lessons = list(grid.values())
 
     if shortened_cfg is not None:
-        bells = get_day_bells(
-            day,
-            lesson_minutes=shortened_cfg.lesson_minutes,
-            break_minutes=shortened_cfg.break_minutes,
-            max_lessons=shortened_cfg.max_lessons,
+        bells = (
+            bells_map
+            if bells_map is not None
+            else get_day_bells(
+                day,
+                lesson_minutes=shortened_cfg.lesson_minutes,
+                break_minutes=shortened_cfg.break_minutes,
+                max_lessons=shortened_cfg.max_lessons,
+            )
         )
         by_class: dict[str, list[ScheduledLesson]] = defaultdict(list)
         for les in lessons:
@@ -153,30 +160,64 @@ def apply_overrides_and_shortened(
 
             base_slot = 1 if shift == 1 else 8
             for idx, les in enumerate(cls_lessons[: shortened_cfg.max_lessons]):
-                copy_les = les.model_copy(deep=True)
+                copy_les = les.model_copy()
                 copy_les.global_slot = base_slot + idx
                 trimmed.append(copy_les)
         lessons = trimmed
     else:
-        bells = get_day_bells(day)
+        bells = bells_map if bells_map is not None else get_day_bells(day)
 
     lessons.sort(key=lambda l: (l.global_slot, l.class_name))
     return lessons, bells
 
 
-async def get_effective_day_schedule(repo, date_str: str) -> tuple[list[ScheduledLesson], dict[int, BellSlot], ShortenedDayConfig | None]:
+_UNSET = object()
+
+
+async def get_effective_day_schedule(
+    repo,
+    date_str: str,
+    *,
+    overrides: list[DailyOverride] | None = None,
+    shortened: object = _UNSET,
+    classes: list[SchoolClass] | dict[str, SchoolClass] | None = None,
+    bells_map: dict[int, BellSlot] | None = None,
+) -> tuple[list[ScheduledLesson], dict[int, BellSlot], ShortenedDayConfig | None]:
     wd = date_to_weekday(date_str)
     master = await repo.get_master_schedule(day=wd)
-    overrides = await repo.get_daily_overrides(date_str)
-    shortened = await repo.get_shortened_day(date_str)
-    classes = await repo.get_classes()
-    classes_map = {c.name: c for c in classes}
-    lessons, bells = apply_overrides_and_shortened(master, overrides, shortened, classes_map)
-    return lessons, bells, shortened
+    if overrides is None:
+        overrides = await repo.get_daily_overrides(date_str)
+    if shortened is _UNSET:
+        shortened_cfg: ShortenedDayConfig | None = await repo.get_shortened_day(date_str)
+    elif shortened is None or isinstance(shortened, ShortenedDayConfig):
+        shortened_cfg = shortened
+    else:
+        raise TypeError(f"Invalid shortened config type: {type(shortened)!r}")
+    if classes is None:
+        classes = await repo.get_classes()
+    classes_map = classes if isinstance(classes, dict) else {c.name: c for c in classes}
+    lessons, bells = apply_overrides_and_shortened(
+        master,
+        overrides,
+        shortened_cfg,
+        classes_map,
+        bells_map=bells_map,
+    )
+    return lessons, bells, shortened_cfg
 
 
 def _esc(val: object) -> str:
     return html.escape(str(val or ""), quote=False)
+
+
+def _format_subject_pair(subject: str | None, subject_2: str | None, is_split: bool = False) -> str:
+    """Format subject pair 'subj / subj2' when subject_2 is non-empty and differs from subject."""
+    del is_split
+    s1 = (subject or "").strip()
+    s2 = (subject_2 or "").strip()
+    if s2 and s2 != s1:
+        return f"{s1} / {s2}" if s1 else s2
+    return s1
 
 
 def _subject_icon(subject: str) -> str:
@@ -296,10 +337,12 @@ def _format_lesson_lines(
         else ("  ⚠️" if les.is_substituted else "")
     )
     if les.is_split and les.teacher_2:
+        subj_pair = _esc(_format_subject_pair(les.subject, les.subject_2, les.is_split))
         subj2 = _esc(les.subject_2 or les.subject)
+        g1_prefix = f"{subj} · " if les.subject_2 and les.subject_2.strip() != les.subject.strip() else ""
         return [
-            f"<b>{local_num}.</b> <code>{t_range}</code>  {icon} <b>{subj}</b>{badge}",
-            f"    ├ 1 гр.: <i>{_esc(les.teacher_1)}</i> · каб. <code>{_esc(les.room_1)}</code>",
+            f"<b>{local_num}.</b> <code>{t_range}</code>  {icon} <b>{subj_pair}</b>{badge}",
+            f"    ├ 1 гр.: {g1_prefix}<i>{_esc(les.teacher_1)}</i> · каб. <code>{_esc(les.room_1)}</code>",
             f"    └ 2 гр.: {subj2} · <i>{_esc(les.teacher_2)}</i> · каб. <code>{_esc(les.room_2)}</code>",
         ]
     return [
@@ -340,7 +383,12 @@ def format_class_day(
     return "\n\n".join(blocks)
 
 
-def format_class_week(class_name: str, lessons: list[ScheduledLesson], canteen: CanteenAssignment | None = None) -> str:
+def format_class_week(
+    class_name: str,
+    lessons: list[ScheduledLesson],
+    canteen: CanteenAssignment | None = None,
+    bells_by_day: dict[int, dict[int, BellSlot]] | None = None,
+) -> str:
     shift = get_shift_for_grade(parse_grade_from_class_name(class_name))
     blocks: list[str] = [f"🗓 <b>Недельное расписание <code>{_esc(class_name)}</code></b>  <i>({shift} смена)</i>"]
     if canteen:
@@ -348,7 +396,7 @@ def format_class_week(class_name: str, lessons: list[ScheduledLesson], canteen: 
             f"<blockquote>🍽 Столовая: после <b>{canteen.break_number}-го урока</b> (стол №{canteen.table_number})</blockquote>"
         )
     for d in range(5):
-        bells = get_day_bells(d)
+        bells = (bells_by_day.get(d) if bells_by_day else None) or get_day_bells(d)
         day_lessons = sorted([l for l in lessons if l.class_name == class_name and l.day == d], key=lambda l: l.global_slot)
         day_rows = [f"<b>{DAY_NAMES_RU[d]}</b> <i>({len(day_lessons)} ур.)</i>"]
         if not day_lessons:
@@ -396,11 +444,15 @@ def format_teacher_day(
     return "\n\n".join(blocks)
 
 
-def format_teacher_week(teacher_name: str, lessons: list[ScheduledLesson]) -> str:
+def format_teacher_week(
+    teacher_name: str,
+    lessons: list[ScheduledLesson],
+    bells_by_day: dict[int, dict[int, BellSlot]] | None = None,
+) -> str:
     blocks: list[str] = [f"🗓 <b>Недельная нагрузка: {_esc(teacher_name)}</b>"]
     total = 0
     for d in range(5):
-        bells = get_day_bells(d)
+        bells = (bells_by_day.get(d) if bells_by_day else None) or get_day_bells(d)
         day_lessons = sorted(
             [l for l in lessons if l.day == d and (l.teacher_1 == teacher_name or l.teacher_2 == teacher_name)],
             key=lambda l: l.global_slot,
@@ -465,9 +517,17 @@ def format_canteen_text(assignments: list[CanteenAssignment]) -> str:
     return "\n\n".join(blocks)
 
 
-def format_bells_text(day: int = 1, shortened: ShortenedDayConfig | None = None) -> str:
+def format_bells_text(
+    day: int = 1,
+    shortened: ShortenedDayConfig | None = None,
+    bells_map: dict[int, BellSlot] | None = None,
+) -> str:
     if shortened:
-        bells = get_day_bells(day, shortened.lesson_minutes, shortened.break_minutes, shortened.max_lessons)
+        bells = (
+            bells_map
+            if bells_map is not None
+            else get_day_bells(day, shortened.lesson_minutes, shortened.break_minutes, shortened.max_lessons)
+        )
         s1_lines = [
             f"{s.shift1_lesson} ур. │ {s.time_range}"
             for s in sorted(bells.values(), key=lambda b: b.global_slot)
@@ -485,7 +545,7 @@ def format_bells_text(day: int = 1, shortened: ShortenedDayConfig | None = None)
             "<blockquote><b>2 смена</b>\n<pre>" + "\n".join(s2_lines) + "</pre></blockquote>",
         ])
 
-    bells = get_day_bells(day)
+    bells = bells_map if bells_map is not None else get_day_bells(day)
     title = "Понедельник (с ВД)" if day == 0 else "Вторник–Пятница"
     s1_lines: list[str] = []
     for s in sorted(bells.values(), key=lambda b: b.global_slot):
@@ -527,7 +587,7 @@ def format_substitutions_text(date_str: str, overrides: list[DailyOverride], abs
         rows = [f"<b>Класс <code>{_esc(cls_name)}</code></b> <i>({shift} смена)</i>"]
         for ov in sorted(by_class[cls_name], key=lambda o: o.global_slot):
             local_slot = ov.global_slot if shift == 1 else (ov.global_slot - 7)
-            subj = _esc(ov.subject or "Урок")
+            subj = _esc(_format_subject_pair(ov.subject, ov.subject_2, ov.is_split) or "Урок")
             reason = _esc(ov.reason)
             if ov.action == "cancel":
                 grp_lbl = f" ({ov.cancelled_group} гр.)" if ov.cancelled_group in (1, 2) else ""
@@ -600,8 +660,9 @@ def format_parallel_day(
                 if les.is_substituted and les.substitution_note
                 else ("  ⚠️" if les.is_substituted else "")
             )
+            subj = _esc(_format_subject_pair(les.subject, les.subject_2, les.is_split))
             rows.append(
-                f"<b>{local_num}.</b> <code>{t_str}</code>  <b>{_esc(les.subject)}</b> · "
+                f"<b>{local_num}.</b> <code>{t_str}</code>  <b>{subj}</b> · "
                 f"<i>{_esc(teacher)}</i> · каб. <code>{_esc(room)}</code>{badge}"
             )
         blocks.append("<blockquote expandable>" + "\n".join(rows) + "</blockquote>")

@@ -55,6 +55,7 @@ def validate_school_data(
 
     class_hours: dict[str, int] = defaultdict(int)
     teacher_hours: dict[str, int] = defaultdict(int)
+    teacher_shifts: dict[str, set[int]] = defaultdict(set)
     spec_demand_by_shift: dict[tuple[int, str], int] = defaultdict(int)
     fixed_teacher_slots: dict[tuple[str, int, int], list[str]] = defaultdict(list)
     fixed_room_slots: dict[tuple[str, int, int], int] = defaultdict(int)
@@ -104,10 +105,28 @@ def validate_school_data(
 
         class_hours[cls.name] += item.hours_per_week
         teacher_hours[item.teacher_1] += item.hours_per_week
+        teacher_shifts[item.teacher_1].add(cls.shift)
         if item.is_split and item.teacher_2:
             teacher_hours[item.teacher_2] += item.hours_per_week
+            teacher_shifts[item.teacher_2].add(cls.shift)
 
         if item.fixed_day is not None and item.fixed_slot is not None:
+            fixed_key = f"{item.fixed_day}:{item.fixed_slot}"
+            if item.teacher_1 in teacher_map and fixed_key in teacher_map[item.teacher_1].unavailable_slots:
+                report.errors.append(
+                    f"Строка {idx} ({item.class_name} {item.subject}): фиксированный слот ({fixed_key}) "
+                    f"входит в недоступные слоты учителя '{item.teacher_1}'."
+                )
+            if (
+                item.is_split
+                and item.teacher_2
+                and item.teacher_2 in teacher_map
+                and fixed_key in teacher_map[item.teacher_2].unavailable_slots
+            ):
+                report.errors.append(
+                    f"Строка {idx} ({item.class_name} {item.subject}): фиксированный слот ({fixed_key}) "
+                    f"входит в недоступные слоты учителя '{item.teacher_2}'."
+                )
             fixed_teacher_slots[(item.teacher_1, item.fixed_day, item.fixed_slot)].append(item.class_name)
             if item.is_split and item.teacher_2:
                 fixed_teacher_slots[(item.teacher_2, item.fixed_day, item.fixed_slot)].append(item.class_name)
@@ -116,17 +135,21 @@ def validate_school_data(
             if item.is_split and item.required_room_2:
                 fixed_room_slots[(item.required_room_2, item.fixed_day, item.fixed_slot)] += 1
 
-        req_type = get_required_room_type(item.subject)
-        for req_room_num, grp_lbl in ((item.required_room_1, "1"), (item.required_room_2 if item.is_split else None, "2")):
+        req_1 = get_required_room_type(item.subject)
+        req_2 = get_required_room_type(item.subject_2 or item.subject) if item.is_split else None
+        room_checks = [(item.required_room_1, "1", req_1, item.subject)]
+        if item.is_split:
+            room_checks.append((item.required_room_2, "2", req_2 or req_1, item.subject_2 or item.subject))
+        for req_room_num, grp_lbl, grp_req_type, grp_subj in room_checks:
             if not req_room_num:
                 continue
             if req_room_num not in room_map:
                 report.errors.append(
-                    f"Строка {idx} ({item.class_name} {item.subject}): обязательный кабинет (гр. {grp_lbl}) '{req_room_num}' не найден в справочнике."
+                    f"Строка {idx} ({item.class_name} {grp_subj}): обязательный кабинет (гр. {grp_lbl}) '{req_room_num}' не найден в справочнике."
                 )
-            elif is_hard_specialized_room_type(req_type) and not room_map[req_room_num].supports_type(req_type):
+            elif is_hard_specialized_room_type(grp_req_type) and not room_map[req_room_num].supports_type(grp_req_type):
                 report.errors.append(
-                    f"Строка {idx} ({item.class_name} {item.subject}): обязательный кабинет '{req_room_num}' не соответствует профилю предмета."
+                    f"Строка {idx} ({item.class_name} {grp_subj}): обязательный кабинет '{req_room_num}' не соответствует профилю предмета."
                 )
 
         if item.is_split and item.required_room_1 and item.required_room_2 and item.required_room_1 == item.required_room_2:
@@ -136,10 +159,10 @@ def validate_school_data(
                     f"Строка {idx} ({item.class_name} {item.subject}): обеим подгруппам указан один и тот же кабинет '{item.required_room_1}' (вместимость {rm_obj.capacity})."
                 )
 
-        req_type = get_required_room_type(item.subject)
-        if is_hard_specialized_room_type(req_type):
-            demand_mult = 2 if item.is_split else 1
-            spec_demand_by_shift[(cls.shift, req_type)] += item.hours_per_week * demand_mult
+        if is_hard_specialized_room_type(req_1):
+            spec_demand_by_shift[(cls.shift, req_1)] += item.hours_per_week
+        if item.is_split and req_2 and is_hard_specialized_room_type(req_2):
+            spec_demand_by_shift[(cls.shift, req_2)] += item.hours_per_week
 
     # Class weekly capacity check
     for cls in classes:
@@ -152,8 +175,22 @@ def validate_school_data(
 
     # Teacher weekly capacity check
     for t in teachers:
-        active_days = 5 - len(t.unavailable_days)
-        max_cap = active_days * min(t.max_hours_per_day, 13)
+        unavail_days = set(t.unavailable_days)
+        unavail_slots = set(t.unavailable_slots)
+        shifts = teacher_shifts.get(t.name)
+        if shifts:
+            shift_slots: set[int] = set()
+            for sh in shifts:
+                shift_slots.update(get_allowed_slots_for_shift(sh))
+        else:
+            shift_slots = set(range(1, 14))
+        max_cap = 0
+        for d in range(5):
+            if d in unavail_days:
+                continue
+            blocked_in_shift = sum(1 for s in shift_slots if f"{d}:{s}" in unavail_slots)
+            avail_slots_d = max(0, len(shift_slots) - blocked_in_shift)
+            max_cap += min(t.max_hours_per_day, avail_slots_d)
         if t.max_hours_per_week is not None:
             max_cap = min(max_cap, t.max_hours_per_week)
         if teacher_hours[t.name] > max_cap:
@@ -189,17 +226,29 @@ def validate_school_data(
                 f"максимум доступно {cap_per_slot * slot_count}."
             )
 
-    # Split lessons need at least 2 total room slots of required type (or general)
+    # Split lessons need >= 2 rooms of shared specialized type, or >= 1 room of each distinct type
     for idx, item in enumerate(curriculum, start=1):
         if item.is_split:
-            req_type = get_required_room_type(item.subject)
-            if is_hard_specialized_room_type(req_type):
-                count_rooms = sum(r.capacity for r in rooms if r.supports_type(req_type))
-                if count_rooms < 2:
-                    label = ROOM_TYPE_LABELS_RU.get(req_type, req_type)
-                    report.errors.append(
-                        f"Строка {idx} ({item.class_name} {item.subject}): деление на 2 группы требует минимум "
-                        f"2 кабинета типа «{label}» (сейчас {count_rooms})."
-                    )
+            req_1 = get_required_room_type(item.subject)
+            req_2 = get_required_room_type(item.subject_2 or item.subject)
+            if req_1 == req_2:
+                if is_hard_specialized_room_type(req_1):
+                    count_rooms = sum(r.capacity for r in rooms if r.supports_type(req_1))
+                    if count_rooms < 2:
+                        label = ROOM_TYPE_LABELS_RU.get(req_1, req_1)
+                        report.errors.append(
+                            f"Строка {idx} ({item.class_name} {item.subject}): деление на 2 группы требует минимум "
+                            f"2 кабинета типа «{label}» (сейчас {count_rooms})."
+                        )
+            else:
+                for rt, subj_name in ((req_1, item.subject), (req_2, item.subject_2 or item.subject)):
+                    if is_hard_specialized_room_type(rt):
+                        count_rooms = sum(r.capacity for r in rooms if r.supports_type(rt))
+                        if count_rooms < 1:
+                            label = ROOM_TYPE_LABELS_RU.get(rt, rt)
+                            report.errors.append(
+                                f"Строка {idx} ({item.class_name} {subj_name}): профильная подгруппа требует минимум "
+                                f"1 кабинет типа «{label}» (сейчас {count_rooms})."
+                            )
 
     return report

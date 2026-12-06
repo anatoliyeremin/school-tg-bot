@@ -161,6 +161,7 @@ def build_seed_data() -> tuple[list[SchoolClass], list[Room], list[Teacher], lis
         *,
         split: bool = False,
         t2: str | None = None,
+        subject_2: str | None = None,
         paired: bool = False,
         max_day: int = 2,
         fixed_day: int | None = None,
@@ -174,7 +175,7 @@ def build_seed_data() -> tuple[list[SchoolClass], list[Room], list[Teacher], lis
                 teacher_1=t1,
                 is_split=split,
                 teacher_2=t2,
-                subject_2=subj if split else None,
+                subject_2=subject_2 or (subj if split else None),
                 is_paired=paired,
                 max_per_day=max_day,
                 fixed_day=fixed_day,
@@ -360,11 +361,15 @@ def build_seed_data() -> tuple[list[SchoolClass], list[Room], list[Teacher], lis
         add(cls_name, "Ин.яз.", 3, e1, split=True, t2=e2)
         add(cls_name, "История", 3, hist_t)
         add(cls_name, "Обществ.", 2, hist_t)
-        add(cls_name, "Физика", 3, phy_t)
+        if cls_name == "10В":
+            add(cls_name, "Физика", 3, phy_t, split=True, t2="Воронов И.С.", subject_2="Информ.")
+            add(cls_name, "Информ.", 3, "Воронов И.С.", split=True, t2=phy_t, subject_2="Физика")
+        else:
+            add(cls_name, "Физика", 3, phy_t)
+            add(cls_name, "Информ.", 2, "Воронов И.С.", split=True, t2="Максимов Д.А.")
         add(cls_name, "Химия", 2, "Крылова Л.А.")
         add(cls_name, "Биология", 1, bio_t)
         add(cls_name, "География", 1, geo_t)
-        add(cls_name, "Информ.", 2, "Воронов И.С.", split=True, t2="Максимов Д.А.")
         add(cls_name, "Ф/К", 2, pe_t)
         add(cls_name, "ОБЗР", 1, "Степанов К.Б.")
 
@@ -389,11 +394,14 @@ def build_seed_data() -> tuple[list[SchoolClass], list[Room], list[Teacher], lis
         add(cls_name, "Ин.яз.", 3, e1, split=True, t2=e2)
         add(cls_name, "История", 3, hist_t)
         add(cls_name, "Обществ.", 2, hist_t)
-        add(cls_name, "Физика", 3, phy_t)
+        if cls_name == "11В":
+            add(cls_name, "Физика", 5, phy_t, split=True, t2="Максимов Д.А.", subject_2="Информ.")
+        else:
+            add(cls_name, "Физика", 3, phy_t)
+            add(cls_name, "Информ.", 2, "Воронов И.С.", split=True, t2="Максимов Д.А.")
         add(cls_name, "Химия", 2, "Крылова Л.А.")
         add(cls_name, "Биология", 1, bio_t)
         add(cls_name, "География", 1, geo_t)
-        add(cls_name, "Информ.", 2, "Воронов И.С.", split=True, t2="Максимов Д.А.")
         add(cls_name, "Ф/К", 2, pe_t)
         add(cls_name, "ОБЗР", 1, "Степанов К.Б.")
 

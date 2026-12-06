@@ -28,6 +28,8 @@ class Config:
     webapp_url: str | None = None
     enable_inline_widgets: bool = False
     auto_dev_admins: int = 2
+    bot_proxy: str | None = None
+    bot_force_ipv4: bool = True
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -39,6 +41,7 @@ class Config:
                 admin_ids.add(int(part))
 
         raw_webapp_url = os.getenv("WEBAPP_URL", "").strip() or None
+        raw_bot_proxy = (os.getenv("BOT_PROXY") or os.getenv("TELEGRAM_PROXY") or "").strip() or None
         return cls(
             bot_token=os.getenv("BOT_TOKEN", "").strip(),
             admin_ids=admin_ids,
@@ -50,4 +53,6 @@ class Config:
             webapp_url=raw_webapp_url,
             enable_inline_widgets=_parse_bool_env("ENABLE_INLINE_WIDGETS", False),
             auto_dev_admins=max(1, int(os.getenv("AUTO_DEV_ADMINS", "2"))),
+            bot_proxy=raw_bot_proxy,
+            bot_force_ipv4=_parse_bool_env("BOT_FORCE_IPV4", True),
         )

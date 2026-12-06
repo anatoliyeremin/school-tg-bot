@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 from ortools.sat.python import cp_model
 
@@ -80,9 +81,19 @@ def solve_schedule(
     for idx, item in enumerate(items):
         cls = class_map[item.class_name]
         allowed = get_allowed_slots_for_shift(cls.shift)
+        t1_unavail_slots = set(teacher_map[item.teacher_1].unavailable_slots) if item.teacher_1 in teacher_map else set()
+        t2_unavail_slots = (
+            set(teacher_map[item.teacher_2].unavailable_slots)
+            if (item.is_split and item.teacher_2 and item.teacher_2 in teacher_map)
+            else set()
+        )
+        blocked_item_slots = t1_unavail_slots | t2_unavail_slots
         for d in range(5):
             for s in allowed:
-                x[(idx, d, s)] = model.NewBoolVar(f"x_{idx}_{d}_{s}")
+                xv = model.NewBoolVar(f"x_{idx}_{d}_{s}")
+                x[(idx, d, s)] = xv
+                if f"{d}:{s}" in blocked_item_slots:
+                    model.Add(xv == 0)
 
         # Exact weekly hours
         model.Add(sum(x[(idx, d, s)] for d in range(5) for s in allowed) == item.hours_per_week)
@@ -135,6 +146,51 @@ def solve_schedule(
     for cls in classes:
         allowed = get_allowed_slots_for_shift(cls.shift)
         c_indices = items_by_class[cls.name]
+        tot_cls = class_total_hours[cls.name]
+        min_target = tot_cls // 5
+        max_target = (tot_cls + 4) // 5
+        fixed_on_day = [0, 0, 0, 0, 0]
+        avail_cap_on_day = [0, 0, 0, 0, 0]
+        has_paired_cls = False
+        for i in c_indices:
+            it = items[i]
+            if it.fixed_day is not None and it.fixed_slot is not None and 0 <= it.fixed_day <= 4:
+                fixed_on_day[it.fixed_day] += 1
+            if it.is_paired and it.hours_per_week >= 2:
+                has_paired_cls = True
+            t1_unavail = set(teacher_map[it.teacher_1].unavailable_days) if it.teacher_1 in teacher_map else set()
+            t2_unavail = (
+                set(teacher_map[it.teacher_2].unavailable_days)
+                if (it.is_split and it.teacher_2 and it.teacher_2 in teacher_map)
+                else set()
+            )
+            t1_unavail_s = set(teacher_map[it.teacher_1].unavailable_slots) if it.teacher_1 in teacher_map else set()
+            t2_unavail_s = (
+                set(teacher_map[it.teacher_2].unavailable_slots)
+                if (it.is_split and it.teacher_2 and it.teacher_2 in teacher_map)
+                else set()
+            )
+            item_blocked_s = t1_unavail_s | t2_unavail_s
+            blocked_days = t1_unavail | t2_unavail
+            cap = min(it.max_per_day, it.hours_per_week)
+            if not item_blocked_s:
+                if allowed:
+                    for dd in range(5):
+                        if dd not in blocked_days:
+                            avail_cap_on_day[dd] += cap
+            else:
+                for dd in range(5):
+                    if dd not in blocked_days and any(f"{dd}:{s}" not in item_blocked_s for s in allowed):
+                        avail_cap_on_day[dd] += cap
+
+        enforce_hard_balance = (
+            preserve_days_from is None
+            and tot_cls >= 5
+            and max(fixed_on_day) <= max_target
+            and (not has_paired_cls or max_target >= 2)
+            and all(avail_cap_on_day[dd] >= min_target for dd in range(5))
+        )
+
         for d in range(5):
             day_active: list[cp_model.IntVar] = []
             for s in allowed:
@@ -160,19 +216,21 @@ def solve_schedule(
                     model.Add(st >= active[(cls.name, d, s)] - active[(cls.name, d, allowed[pos - 1])])
             model.Add(sum(starts) <= 1)
 
-            # Shift 1 prefers starting at slot 1 (first lesson) when schedule has full week load
-            if cls.shift == 1 and class_total_hours[cls.name] >= 5 and (cls.name, d, 1) in active:
+            # Shift 1 ALWAYS starts at lesson 1 (slot 1) on every day the class has lessons
+            if cls.shift == 1 and (cls.name, d, 1) in active:
                 day_worked = model.NewBoolVar(f"s1w_{cls.name}_{d}")
                 model.AddMaxEquality(day_worked, day_active)
-                late_start = model.NewBoolVar(f"s1late_{cls.name}_{d}")
-                model.Add(late_start >= day_worked - active[(cls.name, d, 1)])
-                penalties.append(350 * late_start)
+                model.Add(active[(cls.name, d, 1)] == day_worked)
+
+            if cls.shift == 1 and (cls.name, d, 8) in active:
+                penalties.append(600 * active[(cls.name, d, 8)])
 
             # Balanced daily class load: keep day load within [floor(tot/5), ceil(tot/5)] (max diff <= 1)
-            if preserve_days_from is None and class_total_hours[cls.name] >= 5:
-                tot_cls = class_total_hours[cls.name]
-                min_target = tot_cls // 5
-                max_target = (tot_cls + 4) // 5
+            if enforce_hard_balance:
+                day_sum = sum(day_active)
+                model.Add(day_sum >= min_target)
+                model.Add(day_sum <= max_target)
+            elif preserve_days_from is None and tot_cls >= 5:
                 day_cnt_cls = model.NewIntVar(0, cls.max_lessons_per_day, f"dc_cls_{cls.name}_{d}")
                 model.Add(day_cnt_cls == sum(day_active))
                 over_target = model.NewIntVar(0, cls.max_lessons_per_day, f"over_cls_{cls.name}_{d}")
@@ -197,6 +255,7 @@ def solve_schedule(
     t_busy: dict[tuple[str, int, int], cp_model.IntVar] = {}
     for t in teachers:
         t_indices = items_by_teacher[t.name]
+        t_unavail_slots = set(t.unavailable_slots)
         for d in range(5):
             day_slots: list[cp_model.IntVar] = []
             for s in range(1, MAX_GLOBAL_SLOTS + 1):
@@ -212,6 +271,10 @@ def solve_schedule(
             if d in t.unavailable_days:
                 for bvar in day_slots:
                     model.Add(bvar == 0)
+            elif t_unavail_slots:
+                for s_idx, bvar in enumerate(day_slots, start=1):
+                    if f"{d}:{s_idx}" in t_unavail_slots:
+                        model.Add(bvar == 0)
 
             day_total = model.NewIntVar(0, MAX_GLOBAL_SLOTS, f"ttot_{t.name}_{d}")
             model.Add(day_total == sum(day_slots))
@@ -312,9 +375,13 @@ def solve_schedule(
                 mult = 2 if item.is_split else 1
                 term = mult * x[(idx, d, s)]
                 all_terms.append(term)
-                req_type = get_required_room_type(item.subject)
-                if is_hard_specialized_room_type(req_type):
-                    hard_terms[req_type].append(term)
+                req_1 = get_required_room_type(item.subject)
+                if is_hard_specialized_room_type(req_1):
+                    hard_terms[req_1].append(x[(idx, d, s)])
+                if item.is_split:
+                    req_2 = get_required_room_type(item.subject_2 or item.subject)
+                    if is_hard_specialized_room_type(req_2):
+                        hard_terms[req_2].append(x[(idx, d, s)])
 
             if all_terms:
                 model.Add(sum(all_terms) <= total_room_cap)
@@ -391,10 +458,13 @@ def solve_schedule(
                 for d in range(4):
                     adj = model.NewBoolVar(f"adj_{idx}_{d}")
                     model.Add(adj >= day_used[d] + day_used[d + 1] - 1)
-                    penalties.append(220 * adj)
+                    penalties.append(380 * adj)
 
         # Optional SanPiN: hard subjects ideally on shift-local lessons 2..4
-        if settings.sanpin_enabled and is_hard_subject(item.subject):
+        hard_subj = is_hard_subject(item.subject) or bool(
+            item.is_split and item.subject_2 and is_hard_subject(item.subject_2)
+        )
+        if settings.sanpin_enabled and hard_subj:
             for d in range(5):
                 for s in allowed:
                     local_pos = s if cls.shift == 1 else (s - 7)
@@ -405,7 +475,8 @@ def solve_schedule(
         model.Minimize(sum(penalties))
 
     solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = float(settings.solver_time_limit)
+    elapsed_build = time.perf_counter() - t0
+    solver.parameters.max_time_in_seconds = max(1.0, float(settings.solver_time_limit) - elapsed_build)
     solver.parameters.num_search_workers = 8
 
     status = solver.Solve(model)
@@ -433,8 +504,22 @@ def solve_schedule(
     home_room_hits = 0
     total_room_demands = 0
 
-    for (d, s), slot_items in sorted(raw_lessons_by_slot.items()):
-        assigned, hits, demands = _assign_rooms_for_slot(d, s, slot_items, rooms, teacher_map)
+    sorted_slots = sorted(raw_lessons_by_slot.items())
+    if len(sorted_slots) > 4:
+        with ThreadPoolExecutor(max_workers=min(8, len(sorted_slots))) as executor:
+            slot_results = list(
+                executor.map(
+                    lambda item: _assign_rooms_for_slot(item[0][0], item[0][1], item[1], rooms, teacher_map),
+                    sorted_slots,
+                )
+            )
+    else:
+        slot_results = [
+            _assign_rooms_for_slot(d, s, slot_items, rooms, teacher_map)
+            for (d, s), slot_items in sorted_slots
+        ]
+
+    for assigned, hits, demands in slot_results:
         scheduled_lessons.extend(assigned)
         home_room_hits += hits
         total_room_demands += demands
@@ -500,10 +585,11 @@ def _assign_rooms_for_slot(
     # Build group demands: (item_pos, group_idx 0|1, item, teacher_name, req_type, required_room)
     demands: list[tuple[int, int, CurriculumItem, str, str, str | None]] = []
     for pos, (_, item) in enumerate(slot_items):
-        req_type = get_required_room_type(item.subject)
-        demands.append((pos, 0, item, item.teacher_1, req_type, item.required_room_1))
+        req_1 = get_required_room_type(item.subject)
+        demands.append((pos, 0, item, item.teacher_1, req_1, item.required_room_1))
         if item.is_split and item.teacher_2:
-            demands.append((pos, 1, item, item.teacher_2, req_type, item.required_room_2))
+            req_2 = get_required_room_type(item.subject_2 or item.subject)
+            demands.append((pos, 1, item, item.teacher_2, req_2, item.required_room_2))
 
     sub_model = cp_model.CpModel()
     y: dict[tuple[int, int], cp_model.IntVar] = {}
@@ -560,6 +646,7 @@ def _assign_rooms_for_slot(
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = 2.0
+    solver.parameters.num_search_workers = 1
     status = solver.Solve(sub_model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         raise RuntimeError(f"Не удалось распределить кабинеты в слоте (день={day}, урок={slot})")

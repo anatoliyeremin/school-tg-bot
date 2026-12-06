@@ -23,11 +23,7 @@ from src.solver.validator import validate_school_data
 router = Router(name="admin_data")
 
 
-@router.message(F.text == "📂 Данные (Excel)")
-async def msg_data_menu(message: Message, bot_user: BotUser, repo: SchoolRepository) -> None:
-    if not bot_user.is_admin:
-        await message.answer("⛔ Доступно только администратору / завучу.")
-        return
+async def _send_data_menu(message: Message, repo: SchoolRepository) -> None:
     classes = await repo.get_classes()
     rooms = await repo.get_rooms()
     teachers = await repo.get_teachers()
@@ -42,6 +38,23 @@ async def msg_data_menu(message: Message, bot_user: BotUser, repo: SchoolReposit
         "</blockquote>",
         reply_markup=build_data_menu_keyboard(),
     )
+
+
+@router.message(F.text == "📂 Данные (Excel)")
+async def msg_data_menu(message: Message, bot_user: BotUser, repo: SchoolRepository) -> None:
+    if not bot_user.is_admin:
+        await message.answer("⛔ Доступно только администратору / завучу.")
+        return
+    await _send_data_menu(message, repo)
+
+
+@router.callback_query(F.data == "year:data")
+async def cb_year_data(call: CallbackQuery, bot_user: BotUser, repo: SchoolRepository) -> None:
+    if not bot_user.is_admin:
+        await call.answer("Нет прав", show_alert=True)
+        return
+    await _send_data_menu(call.message, repo)
+    await call.answer()
 
 
 @router.callback_query(F.data == "data:tpl_empty")
@@ -85,7 +98,7 @@ async def cb_load_seed(call: CallbackQuery, bot_user: BotUser, repo: SchoolRepos
         f"• Учителей: <b>{len(teachers)}</b>\n"
         f"• Позиций учебного плана: <b>{len(curriculum)}</b>"
         "</blockquote>\n\n"
-        "Теперь нажмите «🚀 Сгенерировать сетку»."
+        "Теперь откройте «🗓 Годовое расписание» → «🚀 Сгенерировать годовую сетку»."
     )
     await call.answer("База загружена")
 
@@ -157,7 +170,7 @@ async def msg_receive_upload(message: Message, bot_user: BotUser, state: FSMCont
         f"• Учителей: <b>{len(parsed.teachers)}</b>\n"
         f"• Строк учебного плана: <b>{len(parsed.curriculum)}</b>"
         f"</blockquote>{warn_txt}\n\n"
-        "Нажмите «🚀 Сгенерировать сетку» для составления расписания."
+        "Откройте «🗓 Годовое расписание» → «🚀 Сгенерировать годовую сетку» для составления расписания."
     )
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, Iterable
 
 
 @dataclass(frozen=True)
@@ -78,8 +79,153 @@ SATURDAY_BELLS: tuple[tuple[int, str, str], ...] = (
 
 
 def _minutes_to_hhmm(total_minutes: int) -> str:
-    hours, mins = divmod(total_minutes, 60)
+    clamped = max(0, min(23 * 60 + 59, int(total_minutes)))
+    hours, mins = divmod(clamped, 60)
     return f"{hours:02d}:{mins:02d}"
+
+
+def _parse_hhmm(hhmm: str, fallback: int) -> int:
+    try:
+        parts = str(hhmm).strip().split(":")
+        if len(parts) != 2:
+            return fallback
+        h, m = int(parts[0]), int(parts[1])
+        if not (0 <= h <= 23 and 0 <= m <= 59):
+            return fallback
+        return h * 60 + m
+    except (TypeError, ValueError):
+        return fallback
+
+
+def build_custom_bells(
+    lesson_minutes: int = 40,
+    break_minutes: int = 10,
+    start_hhmm: str = "08:00",
+    shift2_start_hhmm: str = "13:10",
+    include_slot0: bool = False,
+) -> tuple[BellSlot, ...]:
+    """Build a custom bell schedule for shifts 1 (slots 1..8) and 2 (slots 7..13)."""
+    lesson_min = max(10, min(90, int(lesson_minutes)))
+    break_min = max(0, min(60, int(break_minutes)))
+    start_min = _parse_hhmm(start_hhmm, 8 * 60)
+    s2_start_min = _parse_hhmm(shift2_start_hhmm, 13 * 60 + 10)
+
+    slots_by_g: dict[int, BellSlot] = {}
+    cur1 = start_min
+    if include_slot0:
+        slots_by_g[0] = BellSlot(
+            global_slot=0,
+            start=_minutes_to_hhmm(cur1),
+            end=_minutes_to_hhmm(cur1 + lesson_min),
+            shift1_lesson=0,
+            shift2_lesson=None,
+            note="Разговоры о важном",
+        )
+        cur1 += lesson_min + break_min
+
+    slot6_end = cur1
+    for i in range(1, 9):
+        end1 = cur1 + lesson_min
+        if i == 6:
+            slot6_end = end1
+        slots_by_g[i] = BellSlot(
+            global_slot=i,
+            start=_minutes_to_hhmm(cur1),
+            end=_minutes_to_hhmm(end1),
+            shift1_lesson=i,
+            shift2_lesson=None,
+        )
+        cur1 = end1 + break_min
+
+    cur2 = max(s2_start_min, slot6_end + break_min)
+    for j in range(0, 7):
+        g_slot = 7 + j
+        start2 = _minutes_to_hhmm(cur2)
+        end2 = _minutes_to_hhmm(cur2 + lesson_min)
+        existing = slots_by_g.get(g_slot)
+        slots_by_g[g_slot] = BellSlot(
+            global_slot=g_slot,
+            start=start2,
+            end=end2,
+            shift1_lesson=existing.shift1_lesson if existing is not None else None,
+            shift2_lesson=j,
+        )
+        cur2 += lesson_min + break_min
+
+    return tuple(slots_by_g[k] for k in sorted(slots_by_g))
+
+
+def _slot_to_dict(slot: BellSlot) -> dict[str, Any]:
+    return {
+        "global_slot": slot.global_slot,
+        "start": slot.start,
+        "end": slot.end,
+        "shift1_lesson": slot.shift1_lesson,
+        "shift2_lesson": slot.shift2_lesson,
+        "note": slot.note,
+    }
+
+
+def get_builtin_bell_presets() -> list[dict[str, Any]]:
+    """Return 4 built-in bell presets as serializable dictionaries."""
+    return [
+        {
+            "id": "builtin_mon",
+            "name": "Понедельник (40 мин + классный час)",
+            "description": "Понедельник: ВД Разговоры о важном на 1-м уроке (1 смена) и 8-м слоте (2 смена)",
+            "is_builtin": True,
+            "slots": [_slot_to_dict(s) for s in _MONDAY_BELLS],
+        },
+        {
+            "id": "builtin_regular",
+            "name": "Вт–Пт (40 мин, стандарт)",
+            "description": "Стандартное расписание звонков вторник–пятница (уроки по 40 мин)",
+            "is_builtin": True,
+            "slots": [_slot_to_dict(s) for s in _TUE_FRI_BELLS],
+        },
+        {
+            "id": "builtin_short_30",
+            "name": "Сокращённый (30 мин)",
+            "description": "Сокращённый день: уроки по 30 мин, перемена 10 мин, до 4 уроков",
+            "is_builtin": True,
+            "slots": [_slot_to_dict(s) for s in build_shortened_bells(30, 10, 4)],
+        },
+        {
+            "id": "builtin_short_35",
+            "name": "Предпраздничный (35 мин)",
+            "description": "Предпраздничный день: уроки по 35 мин, перемена 10 мин, до 6 уроков",
+            "is_builtin": True,
+            "slots": [_slot_to_dict(s) for s in build_shortened_bells(35, 10, 6)],
+        },
+    ]
+
+
+def preset_slots_to_bells_map(slots: Iterable[Any]) -> dict[int, BellSlot]:
+    """Convert preset slot dicts, BellPresetSlot, or BellSlot objects into a BellSlot map."""
+    result: dict[int, BellSlot] = {}
+    for item in slots:
+        if isinstance(item, BellSlot):
+            slot = item
+        elif isinstance(item, dict):
+            slot = BellSlot(
+                global_slot=int(item["global_slot"]),
+                start=str(item["start"]),
+                end=str(item["end"]),
+                shift1_lesson=item.get("shift1_lesson"),
+                shift2_lesson=item.get("shift2_lesson"),
+                note=str(item.get("note") or ""),
+            )
+        else:
+            slot = BellSlot(
+                global_slot=int(getattr(item, "global_slot")),
+                start=str(getattr(item, "start")),
+                end=str(getattr(item, "end")),
+                shift1_lesson=getattr(item, "shift1_lesson", None),
+                shift2_lesson=getattr(item, "shift2_lesson", None),
+                note=str(getattr(item, "note", "") or ""),
+            )
+        result[slot.global_slot] = slot
+    return result
 
 
 def build_shortened_bells(
