@@ -55,6 +55,77 @@ function _extractSwapCellCtx(btn) {
   return { class_name: cls, day, slot, subject, scope, date };
 }
 
+function _extractFreeTeacherCtx(btn) {
+  const ds = btn.dataset;
+  const cls = ds.ftCls || (S.mode === 'class' ? S.selectedClass : '');
+  const dayRaw = ds.ftDay ?? ds.day;
+  const dayParsed = (dayRaw !== undefined && dayRaw !== '') ? parseInt(dayRaw, 10) : NaN;
+  const day = Number.isFinite(dayParsed) ? dayParsed : Number(S.selectedDay ?? 0);
+  const slotRaw = ds.ftSlot ?? ds.slot ?? ds.gslot;
+  const slotParsed = (slotRaw !== undefined && slotRaw !== '') ? parseInt(slotRaw, 10) : NaN;
+  const slot = Number.isFinite(slotParsed) ? slotParsed : 0;
+  const dateRaw = ds.ftDate ?? ds.date;
+  const date = dateRaw !== undefined ? String(dateRaw) : '';
+  const group = parseInt(ds.ftGroup || ds.group || '1', 10) || 1;
+  const scope = ds.ftScope || (date ? 'day' : 'master');
+  return {
+    day,
+    slot,
+    class_name: cls,
+    subject: ds.ftSubj || '',
+    teacher1: ds.ftT1 || '',
+    teacher2: ds.ftT2 || '',
+    is_split: ds.ftSplit === '1' || ds.ftSplit === 'true',
+    date,
+    group,
+    scope,
+  };
+}
+
+function _extractLessonQuickCtx(btn) {
+  const ds = btn.dataset;
+  const cls = ds.lqCls || (S.mode === 'class' ? S.selectedClass : '');
+  const dayRaw = ds.lqDay ?? ds.day;
+  const dayParsed = (dayRaw !== undefined && dayRaw !== '') ? parseInt(dayRaw, 10) : NaN;
+  const day = Number.isFinite(dayParsed) ? dayParsed : Number(S.selectedDay ?? 0);
+  const slotRaw = ds.lqSlot ?? ds.slot ?? ds.gslot;
+  const slotParsed = (slotRaw !== undefined && slotRaw !== '') ? parseInt(slotRaw, 10) : NaN;
+  const slot = Number.isFinite(slotParsed) ? slotParsed : 0;
+  const dateRaw = ds.lqDate ?? ds.date;
+  const date = dateRaw !== undefined ? String(dateRaw) : '';
+  const group = parseInt(ds.lqGroup || ds.group || '1', 10) || 1;
+  const scope = ds.lqScope || (date ? 'day' : 'master');
+  return {
+    day,
+    slot,
+    class_name: cls,
+    subject: ds.lqSubj || '',
+    teacher1: ds.lqT1 || '',
+    teacher2: ds.lqT2 || '',
+    room1: ds.lqR1 || '',
+    room2: ds.lqR2 || '',
+    is_split: ds.lqSplit === '1' || ds.lqSplit === 'true',
+    date,
+    group,
+    scope,
+  };
+}
+
+function _stepSchoolIso(isoStr, delta) {
+  const parts = String(isoStr || '').trim().split('-').map(Number);
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return isoStr;
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  const dir = delta < 0 ? -1 : 1;
+  const knownDates = new Set((S.boot && Array.isArray(S.boot.dates)) ? S.boot.dates : []);
+  for (let i = 0; i < 14; i += 1) {
+    d.setDate(d.getDate() + dir);
+    const cand = _formatLocalIso(d);
+    const wd = (d.getDay() + 6) % 7;
+    if (wd <= 4 || knownDates.has(cand)) return cand;
+  }
+  return _formatLocalIso(d);
+}
+
 function _isSwapTargetValid(btn, ctx) {
   if (!S.swapSource || !ctx) return false;
   if (btn && btn.classList.contains('swap-valid')) return true;
@@ -175,6 +246,10 @@ appEl.addEventListener('change', async ev => {
   } else if (t.id === 'subDateSelect' || t.id === 'dayDatePicker') {
     haptic();
     await selectSubDate(t.value);
+  } else if (t.id === 'yearDraftClassSelect') {
+    haptic();
+    S.yearDraftClass = t.value;
+    render();
   } else if (t.id === 'swapClassSelect') {
     haptic();
     S.swapClass = t.value;
@@ -480,6 +555,30 @@ appEl.addEventListener('click', async ev => {
     return;
   }
 
+  const ftBtn = target.closest('[data-pick-free-teacher]');
+  if (ftBtn) {
+    ev.stopPropagation();
+    haptic();
+    try {
+      await openFreeTeachersSheet(_extractFreeTeacherCtx(ftBtn));
+    } catch (e) {
+      toast(e.message);
+    }
+    return;
+  }
+
+  const lqBtn = target.closest('[data-lesson-quick]');
+  if (lqBtn) {
+    ev.stopPropagation();
+    haptic();
+    try {
+      await openLessonQuickSheet(_extractLessonQuickCtx(lqBtn));
+    } catch (e) {
+      toast(e.message);
+    }
+    return;
+  }
+
   if (S.editMode) {
     const swapBtn = target.closest('[data-swap-cell]');
     if (swapBtn) {
@@ -488,6 +587,7 @@ appEl.addEventListener('click', async ev => {
       try {
         if (!S.swapSource) {
           S.swapSource = ctx;
+          S.swapReasonMsg = null;
           await _fetchSwapTargets(ctx);
           render();
         } else if (
@@ -502,9 +602,13 @@ appEl.addEventListener('click', async ev => {
         } else if (ctx.class_name === S.swapSource.class_name) {
           const inv = (S.swapTargets && Array.isArray(S.swapTargets.invalid)) ? S.swapTargets.invalid : [];
           const hit = inv.find(x => Number(x.day) === Number(ctx.day) && Number(x.slot) === Number(ctx.slot));
-          toast((hit && hit.reason) || 'Нельзя переставить в этот слот');
+          const reason = swapBtn.dataset.swReason || (hit && hit.reason) || 'Нельзя переставить в этот слот';
+          S.swapReasonMsg = { class_name: ctx.class_name, day: ctx.day, slot: ctx.slot, reason };
+          toast(reason);
+          render();
         } else {
           S.swapSource = ctx;
+          S.swapReasonMsg = null;
           await _fetchSwapTargets(ctx);
           render();
         }
@@ -526,7 +630,7 @@ appEl.addEventListener('click', async ev => {
     return;
   }
 
-  const btn = target.closest('[data-set-mode],[data-pick-class],[data-pick-teacher],[data-pick-room],[data-pick-day],[data-expand-row],[data-jump-teacher],[data-jump-room],[data-jump-class],[data-school-shift],[data-school-day],[data-toggle-teachers],[data-pick-cell],[data-bells-tab],[data-canteen-shift],[data-subs-shift],[data-pick-sub-date],[data-cal-pick],[data-cal-quick],[data-bell-default-mon],[data-bell-default-reg],[data-bell-clone],[data-bell-edit],[data-bell-del],[data-bell-assign-date],[data-ktp-pick],[data-toggle-absent],[data-toggle-forbidden],[data-remove-forbidden],[data-remove-cancel-slot],[data-remove-pinned],[data-set-pin-group],[data-current-shift],[data-del-override],[data-pick-manual-teacher],[data-day-sub-tab],[data-day-pick-mode],[data-toggle-day-class],[data-toggle-day-slot],[data-select-cand],[data-swap-slot],[data-year-tab],[data-year-new],[data-year-edit],[data-year-del],[data-toggle-unavail-day],[data-remove-unavail-slot],[data-del-planned-absence],[data-action],[data-step-tables]');
+  const btn = target.closest('[data-set-mode],[data-pick-class],[data-pick-teacher],[data-pick-room],[data-pick-day],[data-expand-row],[data-jump-teacher],[data-jump-room],[data-jump-class],[data-school-shift],[data-school-day],[data-toggle-teachers],[data-pick-cell],[data-bells-tab],[data-canteen-shift],[data-subs-shift],[data-pick-sub-date],[data-step-sub-date],[data-cal-pick],[data-cal-quick],[data-bell-default-mon],[data-bell-default-reg],[data-bell-clone],[data-bell-edit],[data-bell-del],[data-bell-assign-date],[data-ktp-pick],[data-toggle-absent],[data-toggle-forbidden],[data-remove-forbidden],[data-remove-cancel-slot],[data-remove-pinned],[data-set-pin-group],[data-current-shift],[data-del-override],[data-pick-manual-teacher],[data-day-sub-tab],[data-day-pick-mode],[data-toggle-day-class],[data-toggle-day-slot],[data-select-cand],[data-swap-slot],[data-year-tab],[data-year-new],[data-year-edit],[data-year-del],[data-toggle-unavail-day],[data-remove-unavail-slot],[data-del-planned-absence],[data-action],[data-step-tables]');
   if (!btn) return;
   const ds = btn.dataset;
 
@@ -670,6 +774,10 @@ appEl.addEventListener('click', async ev => {
     } else if (ds.pickSubDate) {
       haptic();
       await selectSubDate(ds.pickSubDate);
+    } else if (ds.stepSubDate !== undefined) {
+      haptic();
+      const stepDelta = parseInt(ds.stepSubDate, 10) || 1;
+      await selectSubDate(_stepSchoolIso(S.selectedDate, stepDelta));
     } else if (ds.toggleAbsent) {
       haptic();
       const res = await api('/api/admin/absence/toggle', {
@@ -1019,6 +1127,12 @@ appEl.addEventListener('click', async ev => {
         const cloned = JSON.parse(JSON.stringify(obj));
         S.yearEditObj = { kind, isNew: false, origName: kind === 'teacher' ? (obj.name || '') : '', data: cloned };
         render();
+        setTimeout(() => {
+          const el = document.getElementById('yearEditForm');
+          if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        }, 40);
       }
     } else if (ds.toggleUnavailDay !== undefined) {
       haptic();
@@ -1099,6 +1213,14 @@ appEl.addEventListener('click', async ev => {
       haptic();
       S.preserveDays = !S.preserveDays;
       render();
+    } else if (ds.action === 'toggleSwapHelp') {
+      haptic();
+      S.swapHelpOpen = !S.swapHelpOpen;
+      render();
+    } else if (ds.action === 'dismissSwapReason') {
+      haptic();
+      S.swapReasonMsg = null;
+      render();
     } else if (ds.action === 'generateYear') {
       haptic();
       S.solvingNow = true;
@@ -1106,16 +1228,48 @@ appEl.addEventListener('click', async ev => {
       try {
         const res = await api('/api/admin/year/generate', {
           method: 'POST',
-          body: JSON.stringify({ preserve_days: S.preserveDays }),
+          body: JSON.stringify({ preserve_days: S.preserveDays, preview: true }),
         });
-        await loadYear();
-        await loadBootstrap();
-        const m = res.metrics;
-        toast(m ? `✅ Готово (${m.total_lessons} ур., ${m.solve_time_sec}с)` : '✅ Сетка пересчитана');
+        if (res.preview && res.draft_id) {
+          S.yearDraft = res;
+          S.yearDraftClass = (Array.isArray(res.classes) && res.classes[0]) || '';
+          toast('✅ Черновик собран — проверьте и утвердите');
+        } else {
+          await loadYear();
+          await loadBootstrap();
+          const m = res.metrics;
+          toast(m ? `✅ Готово (${m.total_lessons} ур., ${m.solve_time_sec}с)` : '✅ Сетка пересчитана');
+        }
       } finally {
         S.solvingNow = false;
         render();
       }
+    } else if (ds.action === 'applyYearDraft') {
+      haptic();
+      if (!S.yearDraft || !S.yearDraft.draft_id) return;
+      const res = await api('/api/admin/year/generate/apply', {
+        method: 'POST',
+        body: JSON.stringify({ draft_id: S.yearDraft.draft_id }),
+      });
+      S.yearDraft = null;
+      S.yearDraftClass = '';
+      await loadYear();
+      await loadBootstrap();
+      const m = res.metrics;
+      toast(m ? `✅ Утверждено (${m.total_lessons} ур.)` : '✅ Сетка утверждена и сохранена');
+      render();
+    } else if (ds.action === 'discardYearDraft') {
+      haptic();
+      if (S.yearDraft && S.yearDraft.draft_id) {
+        await api('/api/admin/year/generate/discard', {
+          method: 'POST',
+          body: JSON.stringify({ draft_id: S.yearDraft.draft_id }),
+        }).catch(() => null);
+      }
+      S.yearDraft = null;
+      S.yearDraftClass = '';
+      toast('Черновик отклонён');
+      render();
     } else if (ds.action === 'exportExcel') {
       haptic();
       await exportExcelSafe();
@@ -1508,6 +1662,178 @@ appEl.addEventListener('drop', async ev => {
   }
 });
 
+// Touch Drag-and-Drop for Mobile Edit Mode (#25)
+let _touchDrag = null;
+function _cleanupTouchDrag() {
+  if (!_touchDrag) return;
+  if (_touchDrag.holdTimer) clearTimeout(_touchDrag.holdTimer);
+  if (_touchDrag.dayTimer) clearTimeout(_touchDrag.dayTimer);
+  if (_touchDrag.ghostEl && _touchDrag.ghostEl.parentNode) _touchDrag.ghostEl.remove();
+  if (_touchDrag.parkedCell && _touchDrag.parkedCell.parentNode) _touchDrag.parkedCell.remove();
+  if (_touchDrag.hoverEl) _touchDrag.hoverEl.classList.remove('swap-drop-hover');
+  _touchDrag = null;
+}
+
+function _syncFbDraftInputs() {
+  const tEl = document.getElementById('fbTitleInput');
+  const dEl = document.getElementById('fbDetailsInput');
+  const cEl = document.getElementById('fbCtxInput');
+  if (tEl) S.fbDraftTitle = tEl.value;
+  if (dEl) S.fbDraftDetails = dEl.value;
+  if (cEl) S.feedbackCtx = cEl.value;
+}
+
+appEl.addEventListener('touchstart', ev => {
+  if (!S.editMode || !isAdminUser() || !ev.touches || ev.touches.length !== 1) return;
+  if (ev.target.closest('[data-pick-free-room],[data-pick-free-teacher],[data-lesson-quick]')) return;
+  const cell = ev.target.closest('[data-swap-cell]');
+  if (!cell) return;
+  const ctx = _extractSwapCellCtx(cell);
+  const t = ev.touches[0];
+  const alreadySrc = Boolean(
+    S.swapSource
+    && S.swapSource.class_name === ctx.class_name
+    && Number(S.swapSource.day) === Number(ctx.day)
+    && Number(S.swapSource.slot) === Number(ctx.slot)
+  );
+  if (!ctx.subject && !alreadySrc) return;
+  _cleanupTouchDrag();
+  const state = {
+    cell,
+    ctx,
+    startX: t.clientX,
+    startY: t.clientY,
+    ready: alreadySrc,
+    active: false,
+    ghostEl: null,
+    hoverEl: null,
+    dayTimer: null,
+    hoverDayVal: null,
+    holdTimer: null,
+  };
+  if (!alreadySrc) {
+    state.holdTimer = setTimeout(() => {
+      if (_touchDrag === state) {
+        state.ready = true;
+        haptic();
+      }
+    }, 180);
+  }
+  _touchDrag = state;
+}, { passive: true });
+
+document.addEventListener('touchmove', async ev => {
+  const st = _touchDrag;
+  if (!st || !ev.touches || ev.touches.length !== 1) return;
+  const t = ev.touches[0];
+  const dx = t.clientX - st.startX;
+  const dy = t.clientY - st.startY;
+  if (!st.active) {
+    if (!st.ready && (dx * dx + dy * dy) > 100) {
+      _cleanupTouchDrag();
+      return;
+    }
+    if (!st.ready || (dx * dx + dy * dy) < 144) return;
+    st.active = true;
+    const g = document.createElement('div');
+    g.id = 'swapDragGhost';
+    g.className = 'swap-drag-ghost';
+    g.textContent = `${st.ctx.class_name} · ${st.ctx.subject || 'Урок'}`;
+    document.body.appendChild(g);
+    st.ghostEl = g;
+    const sameSrc = Boolean(
+      S.swapSource
+      && S.swapSource.class_name === st.ctx.class_name
+      && Number(S.swapSource.day) === Number(st.ctx.day)
+      && Number(S.swapSource.slot) === Number(st.ctx.slot)
+    );
+    if (!sameSrc) {
+      S.swapSource = st.ctx;
+      S.swapTargets = null;
+      S.swapReasonMsg = null;
+      _fetchSwapTargets(st.ctx).then(() => {
+        if (_touchDrag === st) _applySwapClassesInDom();
+      }).catch(() => null);
+    }
+  }
+  ev.preventDefault();
+  if (st.ghostEl) {
+    st.ghostEl.style.left = `${t.clientX}px`;
+    st.ghostEl.style.top = `${t.clientY}px`;
+  }
+  const elUnder = document.elementFromPoint(t.clientX, t.clientY);
+  const dayBtn = elUnder ? elUnder.closest('[data-pick-day]') : null;
+  if (dayBtn && S.mode === 'class') {
+    const dv = parseInt(dayBtn.dataset.pickDay, 10);
+    if (Number.isFinite(dv) && dv !== S.selectedDay && st.hoverDayVal !== dv) {
+      if (st.dayTimer) clearTimeout(st.dayTimer);
+      st.hoverDayVal = dv;
+      st.dayTimer = setTimeout(() => {
+        if (_touchDrag === st) {
+          S.selectedDay = dv;
+          const bodyEl = document.getElementById('schedBody');
+          if (bodyEl) {
+            if (st.cell && !st.parkedCell && document.body) {
+              st.cell.classList.add('sr-only-input');
+              document.body.appendChild(st.cell);
+              st.parkedCell = st.cell;
+            }
+            bodyEl.innerHTML = buildSchedBodyHtml();
+          }
+        }
+      }, 360);
+    }
+  } else if (st.dayTimer) {
+    clearTimeout(st.dayTimer);
+    st.dayTimer = null;
+    st.hoverDayVal = null;
+  }
+  const targetCell = elUnder ? elUnder.closest('[data-swap-cell]') : null;
+  if (st.hoverEl && st.hoverEl !== targetCell) {
+    st.hoverEl.classList.remove('swap-drop-hover');
+    st.hoverEl = null;
+  }
+  if (targetCell && targetCell !== st.cell) {
+    targetCell.classList.add('swap-drop-hover');
+    st.hoverEl = targetCell;
+  }
+}, { passive: false });
+
+document.addEventListener('touchend', async ev => {
+  const st = _touchDrag;
+  if (!st) return;
+  const wasActive = st.active;
+  const touch = (ev.changedTouches && ev.changedTouches[0]) ? ev.changedTouches[0] : null;
+  _cleanupTouchDrag();
+  if (!wasActive || !touch || !S.swapSource) return;
+  ev.preventDefault();
+  const elUnder = document.elementFromPoint(touch.clientX, touch.clientY);
+  const targetCell = elUnder ? elUnder.closest('[data-swap-cell]') : null;
+  if (!targetCell) return;
+  const dstCtx = _extractSwapCellCtx(targetCell);
+  if (
+    S.swapSource.class_name === dstCtx.class_name
+    && Number(S.swapSource.day) === Number(dstCtx.day)
+    && Number(S.swapSource.slot) === Number(dstCtx.slot)
+  ) return;
+  if (_isSwapTargetValid(targetCell, dstCtx)) {
+    try {
+      await _executeSwap(S.swapSource, dstCtx);
+    } catch (e) {
+      toast(e.message);
+    }
+  } else if (dstCtx.class_name === S.swapSource.class_name) {
+    const inv = (S.swapTargets && Array.isArray(S.swapTargets.invalid)) ? S.swapTargets.invalid : [];
+    const hit = inv.find(x => Number(x.day) === Number(dstCtx.day) && Number(x.slot) === Number(dstCtx.slot));
+    const reason = targetCell.dataset.swReason || (hit && hit.reason) || 'Нельзя переставить в этот слот';
+    S.swapReasonMsg = { class_name: dstCtx.class_name, day: dstCtx.day, slot: dstCtx.slot, reason };
+    toast(reason);
+    render();
+  }
+});
+
+document.addEventListener('touchcancel', () => { _cleanupTouchDrag(); });
+
 document.querySelectorAll('#nav button').forEach(btn => {
   btn.addEventListener('click', async () => {
     haptic();
@@ -1565,7 +1891,7 @@ if (fbOverlay) {
       closeFeedbackSheet();
       return;
     }
-    const b = ev.target.closest('[data-fb-tab],[data-fb-cat],[data-fb-prio],[data-fb-status],[data-action="sendFeedbackMd"]');
+    const b = ev.target.closest('[data-fb-tab],[data-fb-cat],[data-fb-prio],[data-fb-status],[data-view-fb-photo],[data-action="sendFeedbackMd"],[data-action="removeFbPhoto"]');
     if (!b) return;
     haptic();
     const d = b.dataset;
@@ -1575,9 +1901,11 @@ if (fbOverlay) {
         if (S.feedbackTab === 'list') await loadFeedbackItems();
         renderFeedbackSheet();
       } else if (d.fbCat) {
+        _syncFbDraftInputs();
         S.feedbackCat = d.fbCat;
         renderFeedbackSheet();
       } else if (d.fbPrio) {
+        _syncFbDraftInputs();
         S.feedbackPrio = d.fbPrio;
         renderFeedbackSheet();
       } else if (d.fbStatus) {
@@ -1587,6 +1915,28 @@ if (fbOverlay) {
         });
         await loadFeedbackItems();
         renderFeedbackSheet();
+      } else if (d.action === 'removeFbPhoto') {
+        _syncFbDraftInputs();
+        if (S.fbPhotoPreviewUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          try { URL.revokeObjectURL(S.fbPhotoPreviewUrl); } catch (_) {}
+        }
+        S.fbPhotoFile = null;
+        S.fbPhotoPreviewUrl = '';
+        renderFeedbackSheet();
+      } else if (d.viewFbPhoto) {
+        const headers = { 'X-Pinggy-No-Screen': '1' };
+        if (tg && tg.initData) headers['X-Telegram-Init-Data'] = tg.initData;
+        const res = await fetch(`/api/feedback/${encodeURIComponent(d.viewFbPhoto)}/photo`, { headers });
+        if (!res.ok) throw new Error(`Не удалось загрузить фото (HTTP ${res.status})`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        openActionSheet(`
+          <div class="sheet-hdr">
+            <span class="sheet-title">🖼 Скриншот к заметке #${E(d.viewFbPhoto)}</span>
+            <button type="button" class="sheet-close" id="actionCloseBtn" aria-label="Закрыть">✕</button>
+          </div>
+          <div style="text-align:center"><img src="${E(url)}" alt="Фото заметки" style="max-width:100%;max-height:68vh;border-radius:10px" /></div>
+        `);
       } else if (d.action === 'sendFeedbackMd') {
         const res = await api('/api/admin/feedback/send-to-chat', { method: 'POST', body: '{}' });
         toast(`✅ Отправлено в чат (${res.count} шт.)`);
@@ -1622,17 +1972,39 @@ if (fbOverlay) {
       submitBtn.textContent = 'Сохраняем...';
     }
     try {
-      await api('/api/feedback', {
-        method: 'POST',
-        body: JSON.stringify({
-          category: S.feedbackCat,
-          priority: S.feedbackPrio,
-          screen_context: ctx,
-          title,
-          details,
-        }),
-      });
+      if (S.fbPhotoFile) {
+        const fd = new FormData();
+        fd.append('category', S.feedbackCat);
+        fd.append('priority', S.feedbackPrio);
+        fd.append('screen_context', ctx);
+        fd.append('title', title);
+        fd.append('details', details);
+        fd.append('photo', S.fbPhotoFile);
+        const headers = { 'X-Pinggy-No-Screen': '1' };
+        if (tg && tg.initData) headers['X-Telegram-Init-Data'] = tg.initData;
+        const resp = await fetch('/api/feedback', { method: 'POST', headers, body: fd });
+        const respData = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(respData.error || `HTTP ${resp.status}`);
+        if (S.fbPhotoPreviewUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          try { URL.revokeObjectURL(S.fbPhotoPreviewUrl); } catch (_) {}
+        }
+        S.fbPhotoFile = null;
+        S.fbPhotoPreviewUrl = '';
+      } else {
+        await api('/api/feedback', {
+          method: 'POST',
+          body: JSON.stringify({
+            category: S.feedbackCat,
+            priority: S.feedbackPrio,
+            screen_context: ctx,
+            title,
+            details,
+          }),
+        });
+      }
       toast('✅ Заметка сохранена');
+      S.fbDraftTitle = '';
+      S.fbDraftDetails = '';
       S.feedbackTab = 'list';
       await loadFeedbackItems();
       renderFeedbackSheet();
@@ -1648,6 +2020,24 @@ if (fbOverlay) {
       }
     }
   });
+
+  fbOverlay.addEventListener('change', ev => {
+    if (ev.target.id !== 'fbPhotoInput') return;
+    _syncFbDraftInputs();
+    const f = ev.target.files && ev.target.files[0];
+    if (!f) return;
+    if (f.size > 5 * 1024 * 1024) {
+      toast('Размер фото должен быть не больше 5 МБ');
+      ev.target.value = '';
+      return;
+    }
+    if (S.fbPhotoPreviewUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try { URL.revokeObjectURL(S.fbPhotoPreviewUrl); } catch (_) {}
+    }
+    S.fbPhotoFile = f;
+    S.fbPhotoPreviewUrl = (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') ? URL.createObjectURL(f) : '';
+    renderFeedbackSheet();
+  });
 }
 
 const actionOv = typeof ensureActionOverlay === 'function' ? ensureActionOverlay() : document.getElementById('actionOverlay');
@@ -1657,7 +2047,7 @@ if (actionOv) {
       closeActionSheet();
       return;
     }
-    const b = ev.target.closest('[data-fr-scope],[data-fr-group],[data-apply-free-room],[data-jump-room-sched],[data-action]');
+    const b = ev.target.closest('[data-fr-scope],[data-fr-group],[data-apply-free-room],[data-jump-room-sched],[data-ft-scope],[data-ft-group],[data-apply-free-teacher],[data-jump-teacher-sched],[data-lq-scope],[data-lq-tab],[data-lq-group],[data-lq-exec-swap],[data-lq-apply-teacher],[data-lq-apply-room],[data-action]');
     if (!b) return;
     haptic();
     const d = b.dataset;
@@ -1707,6 +2097,108 @@ if (actionOv) {
         storeSet('st_mode', 'room');
         storeSet('st_room', roomNum);
         await loadCurrentSchedule();
+        render();
+      } else if (d.ftScope) {
+        if (S.freeTeacherCtx) {
+          S.freeTeacherCtx.scope = d.ftScope;
+          await loadAndRenderFreeTeachersSheet();
+        }
+      } else if (d.ftGroup) {
+        if (S.freeTeacherCtx) {
+          S.freeTeacherCtx.group = parseInt(d.ftGroup, 10) === 2 ? 2 : 1;
+          await loadAndRenderFreeTeachersSheet();
+        }
+      } else if (d.applyFreeTeacher) {
+        const c = S.freeTeacherCtx;
+        if (!c) return;
+        const newT = d.applyFreeTeacher;
+        const scope = c.scope || (c.date ? 'day' : 'master');
+        const body = { scope, class_name: c.class_name, global_slot: Number(c.slot), group: Number(c.group) || 1 };
+        if (scope === 'day') body.date = c.date || S.selectedDate;
+        else body.day = Number(c.day);
+        if (c.is_split && Number(c.group) === 2) body.new_teacher_2 = newT;
+        else body.new_teacher_1 = newT;
+        await api('/api/admin/schedule/change-teacher', { method: 'POST', body: JSON.stringify(body) });
+        closeActionSheet();
+        toast(`👤 Учитель изменён: ${newT}`);
+        await loadCurrentSchedule();
+        if (S.tab === 'subs' || S.dayData) await loadSubs().catch(() => null);
+        render();
+      } else if (d.jumpTeacherSched) {
+        const tName = d.jumpTeacherSched;
+        closeActionSheet();
+        pushHistory();
+        S.tab = 'sched';
+        document.querySelectorAll('#nav button').forEach(nb => nb.classList.toggle('on', nb.dataset.tab === 'sched'));
+        S.mode = 'teacher';
+        S.query = '';
+        S.selectedTeacher = tName;
+        storeSet('st_mode', 'teacher');
+        storeSet('st_teacher', tName);
+        await loadCurrentSchedule();
+        render();
+      } else if (d.lqScope) {
+        if (S.quickLessonCtx) {
+          S.quickLessonCtx.scope = d.lqScope;
+          S.quickLessonSwapData = null;
+          S.quickLessonTeachersData = null;
+          S.quickLessonRoomsData = null;
+          await loadQuickLessonData();
+        }
+      } else if (d.lqTab) {
+        if (S.quickLessonCtx) {
+          S.quickLessonTab = d.lqTab;
+          await loadQuickLessonData();
+        }
+      } else if (d.lqGroup) {
+        if (S.quickLessonCtx) {
+          S.quickLessonCtx.group = parseInt(d.lqGroup, 10) === 2 ? 2 : 1;
+          S.quickLessonTeachersData = null;
+          S.quickLessonRoomsData = null;
+          await loadQuickLessonData();
+        }
+      } else if (d.lqExecSwap) {
+        const c = S.quickLessonCtx;
+        if (!c) return;
+        const scope = c.scope || (c.date ? 'day' : 'master');
+        const dstDay = Number(d.day);
+        const dstSlot = Number(d.slot);
+        closeActionSheet();
+        await _executeSwap(
+          { class_name: c.class_name, day: Number(c.day), slot: Number(c.slot), scope, date: c.date || '' },
+          { class_name: c.class_name, day: dstDay, slot: dstSlot, scope, date: c.date || '' }
+        );
+      } else if (d.lqApplyTeacher) {
+        const c = S.quickLessonCtx;
+        if (!c) return;
+        const newT = d.lqApplyTeacher;
+        const scope = c.scope || (c.date ? 'day' : 'master');
+        const body = { scope, class_name: c.class_name, global_slot: Number(c.slot), group: Number(c.group) || 1 };
+        if (scope === 'day') body.date = c.date || S.selectedDate;
+        else body.day = Number(c.day);
+        if (c.is_split && Number(c.group) === 2) body.new_teacher_2 = newT;
+        else body.new_teacher_1 = newT;
+        await api('/api/admin/schedule/change-teacher', { method: 'POST', body: JSON.stringify(body) });
+        closeActionSheet();
+        toast(`👤 Учитель изменён: ${newT}`);
+        await loadCurrentSchedule();
+        if (S.tab === 'subs' || S.dayData) await loadSubs().catch(() => null);
+        render();
+      } else if (d.lqApplyRoom) {
+        const c = S.quickLessonCtx;
+        if (!c) return;
+        const newRoom = d.lqApplyRoom;
+        const scope = c.scope || (c.date ? 'day' : 'master');
+        const body = { scope, class_name: c.class_name, global_slot: Number(c.slot) };
+        if (scope === 'day') body.date = c.date || S.selectedDate;
+        else body.day = Number(c.day);
+        if (c.is_split && Number(c.group) === 2) body.new_room_2 = newRoom;
+        else body.new_room_1 = newRoom;
+        await api('/api/admin/schedule/change-room', { method: 'POST', body: JSON.stringify(body) });
+        closeActionSheet();
+        toast(`🏫 Кабинет изменён на ${newRoom}`);
+        await loadCurrentSchedule();
+        if (S.tab === 'subs' || S.dayData) await loadSubs().catch(() => null);
         render();
       } else if (d.action === 'bpGenerateSlots') {
         const lMin = Number(document.getElementById('bpLessonMin')?.value || 40);

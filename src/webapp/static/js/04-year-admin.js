@@ -3,9 +3,15 @@ function buildYearListHtml() {
   if (!y) return `<div class="empty">Загрузка справочников…</div>`;
   const q = S.yearQuery.trim().toLowerCase();
 
+  const ed = S.yearEditObj;
+  const isInlineEdit = Boolean(ed && !ed.isNew);
+  const inlineBlock = itemHtml => `<div class="inline-editor-wrap">${itemHtml}</div>`;
+
   if (S.yearTab === 'classes') {
     const list = y.classes.filter(c => !q || c.name.toLowerCase().includes(q));
-    return list.length ? `<div class="card">${list.map(c => `
+    return list.length ? `<div class="card">${list.map(c => {
+      const matched = isInlineEdit && ed.kind === 'class' && ed.data && ed.data.name === c.name;
+      return `
       <div class="simple-row">
         <div>
           <div style="font-weight:600">${E(c.name)} класс · ${c.shift} смена</div>
@@ -15,13 +21,16 @@ function buildYearListHtml() {
           <button class="jump-btn" data-year-edit="class:${E(c.name)}">Изм.</button>
           <button class="jump-btn" style="color:var(--danger)" data-year-del="class:${E(c.name)}">✕</button>
         </div>
-      </div>`).join('')}</div>` : `<div class="empty">Классы не найдены</div>`;
+      </div>${matched ? inlineBlock(buildYearEditorFormHtml()) : ''}`;
+    }).join('')}</div>` : `<div class="empty">Классы не найдены</div>`;
   }
 
   if (S.yearTab === 'rooms') {
     const rtMap = Object.fromEntries((y.room_types || []).map(x => [x.key, x.label]));
     const list = y.rooms.filter(r => !q || r.number.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q));
-    return list.length ? `<div class="card">${list.map(r => `
+    return list.length ? `<div class="card">${list.map(r => {
+      const matched = isInlineEdit && ed.kind === 'room' && ed.data && ed.data.number === r.number;
+      return `
       <div class="simple-row">
         <div>
           <div style="font-weight:600">каб. ${E(r.number)} · ${r.floor} эт.</div>
@@ -31,7 +40,8 @@ function buildYearListHtml() {
           <button class="jump-btn" data-year-edit="room:${E(r.number)}">Изм.</button>
           <button class="jump-btn" style="color:var(--danger)" data-year-del="room:${E(r.number)}">✕</button>
         </div>
-      </div>`).join('')}</div>` : `<div class="empty">Кабинеты не найдены</div>`;
+      </div>${matched ? inlineBlock(buildYearEditorFormHtml()) : ''}`;
+    }).join('')}</div>` : `<div class="empty">Кабинеты не найдены</div>`;
   }
 
   if (S.yearTab === 'teachers') {
@@ -54,6 +64,8 @@ function buildYearListHtml() {
       uSlots.forEach(sk => {
         badges.push(`<span class="warn-tag">${esc(formatSlotChipLabel(sk))}</span>`);
       });
+      const edTeacherName = ed && ed.data ? (ed.origName || ed.data.name) : '';
+      const matched = isInlineEdit && ed.kind === 'teacher' && edTeacherName === t.name;
       return `
         <div class="simple-row">
           <div style="min-width:0;flex:1">
@@ -65,7 +77,7 @@ function buildYearListHtml() {
             <button class="jump-btn" data-year-edit="teacher:${E(t.name)}">Изм.</button>
             <button class="jump-btn" style="color:var(--danger)" data-year-del="teacher:${E(t.name)}">✕</button>
           </div>
-        </div>`;
+        </div>${matched ? inlineBlock(buildYearEditorFormHtml()) : ''}`;
     }).join('')}</div>` : `<div class="empty">Учителя не найдены</div>`;
   }
 
@@ -82,6 +94,7 @@ function buildYearListHtml() {
         ? `${i.required_room_1 || '—'} / ${i.required_room_2}`
         : (i.required_room_1 || '');
       const sub = `${i.hours_per_week} ч/нед · ${i.teacher_1}${i.is_split && i.teacher_2 ? ` / ${i.teacher_2}` : ''}${rooms ? ` · обяз. каб. ${rooms}` : ''}`;
+      const matched = isInlineEdit && ed.kind === 'cur' && ed.data && String(ed.data.id) === String(i.id);
       return `
         <div class="simple-row">
           <div style="min-width:0;flex:1">
@@ -92,7 +105,7 @@ function buildYearListHtml() {
             <button class="jump-btn" data-year-edit="cur:${i.id}">Изм.</button>
             <button class="jump-btn" style="color:var(--danger)" data-year-del="cur:${i.id}">✕</button>
           </div>
-        </div>`;
+        </div>${matched ? inlineBlock(buildYearEditorFormHtml()) : ''}`;
     }).join('')}</div>` : `<div class="empty">Строки учебного плана не найдены</div>`;
   }
   return '';
@@ -356,9 +369,55 @@ function buildYearWizardHtml(d) {
     ${valDetails}
     <div style="display:flex;flex-direction:column;gap:8px">
       <button type="button" class="btn" style="width:100%;justify-content:center;padding:12px" data-action="generateYear" ${S.solvingNow ? 'disabled' : ''}>
-        ${S.solvingNow ? '⏳ Сборка годовой сетки…' : '🚀 Собрать годовую сетку'}
+        ${S.solvingNow ? '⏳ Сборка годовой сетки…' : '🚀 Собрать годовую сетку (предпросмотр)'}
       </button>
       <button type="button" class="btn sec" style="width:100%;justify-content:center" data-year-tab="solve">⚙️ Перейти к параметрам сборки</button>
+    </div>
+    ${buildYearDraftPreviewHtml()}`;
+}
+
+function buildYearDraftPreviewHtml() {
+  const dr = S.yearDraft;
+  if (!dr || !dr.draft_id) return '';
+  const m = dr.metrics || {};
+  const clsList = Array.isArray(dr.classes) && dr.classes.length ? dr.classes : Object.keys(dr.summary_by_class || {});
+  const curCls = (S.yearDraftClass && clsList.includes(S.yearDraftClass)) ? S.yearDraftClass : (clsList[0] || '');
+  const byDay = (dr.summary_by_class && dr.summary_by_class[curCls]) || {};
+  const dayNames = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт'];
+  const clsOpts = clsList.map(cn => `<option value="${E(cn)}"${cn === curCls ? ' selected' : ''}>${E(cn)} класс</option>`).join('');
+  const dayCols = dayNames.map((dn, idx) => {
+    const items = Array.isArray(byDay[String(idx)]) ? byDay[String(idx)] : [];
+    const rowsHtml = items.length
+      ? items.map(it => {
+        const room = it.is_split && it.room_2 ? `${it.room_1}/${it.room_2}` : (it.room_1 || '');
+        return `<div class="class-week-item"><div><b>${it.local_slot} ур.</b> ${E(lessonSubjLabel(it))}</div><div class="tch-subj">${E(it.teacher_1 || '')}${room ? ` · каб. ${E(room)}` : ''}</div></div>`;
+      }).join('')
+      : `<div class="tch-subj">Нет уроков</div>`;
+    return `<div class="class-week-col"><div class="class-week-hdr"><span>${dn}</span><span class="tch-subj">${items.length} ур.</span></div>${rowsHtml}</div>`;
+  }).join('');
+  const warns = Array.isArray(dr.warnings) ? dr.warnings : [];
+  return `
+    <div id="yearDraftPreviewCard" class="card year-preview-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+        <div style="font-weight:700;font-size:14.5px">📋 Предпросмотр собранной сетки</div>
+        <span class="ok-tag">Черновик</span>
+      </div>
+      <div class="tch-subj" style="margin-bottom:8px">
+        Уроков: <b>${Number(m.total_lessons || 0)}</b> · Время: <b>${Number(m.solve_time_sec || 0)}с</b>${m.window_count !== undefined ? ` · Окон: <b>${Number(m.window_count)}</b>` : ''}
+      </div>
+      ${warns.length ? `<div style="color:var(--warn);font-size:12px;margin-bottom:8px">${warns.slice(0, 4).map(w => `• ${E(w)}`).join('<br>')}</div>` : ''}
+      <div style="margin-bottom:8px">
+        <label class="field-lbl">Проверить класс</label>
+        <div class="select-wrap">
+          <select id="yearDraftClassSelect" class="hig-select" aria-label="Класс предпросмотра">${clsOpts}</select>
+          ${CHEVRON_SVG}
+        </div>
+      </div>
+      <div class="draft-week-grid">${dayCols}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button type="button" class="btn" style="flex:1 1 180px;justify-content:center" data-action="applyYearDraft">✅ Утвердить и сохранить</button>
+        <button type="button" class="btn sec" style="flex:1 1 120px;justify-content:center" data-action="discardYearDraft">✕ Отклонить</button>
+      </div>
     </div>`;
 }
 
@@ -683,8 +742,9 @@ function renderAdmin() {
         </div>
       </div>
       <button class="btn" style="width:100%;justify-content:center;padding:12px" data-action="generateYear" ${S.solvingNow ? 'disabled' : ''}>
-        ${S.solvingNow ? '⏳ Пересчёт расписания…' : '🚀 Пересчитать годовую сетку'}
-      </button>`;
+        ${S.solvingNow ? '⏳ Пересчёт расписания…' : '🚀 Пересчитать годовую сетку (предпросмотр)'}
+      </button>
+      ${buildYearDraftPreviewHtml()}`;
   }
 
   const addKind = S.yearTab === 'classes' ? 'class' : (S.yearTab === 'rooms' ? 'room' : (S.yearTab === 'teachers' ? 'teacher' : 'cur'));
@@ -699,7 +759,7 @@ function renderAdmin() {
       </div>
       <button class="btn" data-year-new="${addKind}">+ Добавить</button>
     </div>
-    ${buildYearEditorFormHtml()}
+    ${(S.yearEditObj && S.yearEditObj.isNew) ? buildYearEditorFormHtml() : ''}
     <div id="yearList">${buildYearListHtml()}</div>
     ${extrasHtml}
   `;

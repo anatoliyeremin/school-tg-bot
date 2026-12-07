@@ -149,7 +149,18 @@ const S = {
   editMode: false,
   swapSource: null,
   swapTargets: null,
+  swapReasonMsg: null,
+  swapHelpOpen: false,
   freeRoomCtx: null,
+  freeTeacherCtx: null,
+  quickLessonCtx: null,
+  quickLessonTab: 'swap',
+  quickLessonSwapData: null,
+  quickLessonTeachersData: null,
+  quickLessonRoomsData: null,
+  actionOpen: false,
+  yearDraft: null,
+  yearDraftClass: '',
   calOpen: false,
   calYear: 2026,
   calMonth: 12,
@@ -169,6 +180,10 @@ const S = {
   feedbackCtx: '',
   feedbackItems: [],
   fbSubmitting: false,
+  fbPhotoFile: null,
+  fbPhotoPreviewUrl: '',
+  fbDraftTitle: '',
+  fbDraftDetails: '',
 };
 
 function isAdminUser() {
@@ -189,6 +204,7 @@ function syncCalCursorFromDate(iso) {
 function clearSwapSelection() {
   S.swapSource = null;
   S.swapTargets = null;
+  S.swapReasonMsg = null;
 }
 
 function resetDayBuilderState() {
@@ -294,6 +310,9 @@ async function loadBootstrap() {
 async function loadCurrentSchedule() {
   S.expandedIdx = -1;
   S.selectedSchoolCell = null;
+  if (S.mode !== 'class' && (Number(S.selectedDay) < 0 || Number(S.selectedDay) > 4 || !Number.isFinite(Number(S.selectedDay)))) {
+    S.selectedDay = realTodayIdx >= 0 ? realTodayIdx : 0;
+  }
   clearSwapSelection();
   if (S.mode === 'school') {
     S.schoolData = await api(

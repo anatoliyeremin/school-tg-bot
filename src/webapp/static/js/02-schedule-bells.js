@@ -13,6 +13,38 @@ function buildFreeRoomAttrs(day, slot, cls, subj, room, room2, isSplit, dateStr,
   ].join(' ');
 }
 
+function buildFreeTeacherAttrs(day, slot, cls, subj, t1, t2, isSplit, dateStr, group) {
+  return [
+    `data-pick-free-teacher="1"`,
+    `data-ft-day="${Number(day)}"`,
+    `data-ft-slot="${Number(slot)}"`,
+    `data-ft-cls="${E(cls || '')}"`,
+    `data-ft-subj="${E(subj || '')}"`,
+    `data-ft-t1="${E(t1 || '')}"`,
+    `data-ft-t2="${E(t2 || '')}"`,
+    `data-ft-split="${isSplit ? '1' : '0'}"`,
+    `data-ft-date="${E(dateStr || '')}"`,
+    `data-ft-group="${Number(group) || 1}"`,
+  ].join(' ');
+}
+
+function buildLessonQuickAttrs(day, slot, cls, subj, t1, t2, r1, r2, isSplit, dateStr, group) {
+  return [
+    `data-lesson-quick="1"`,
+    `data-lq-day="${Number(day)}"`,
+    `data-lq-slot="${Number(slot)}"`,
+    `data-lq-cls="${E(cls || '')}"`,
+    `data-lq-subj="${E(subj || '')}"`,
+    `data-lq-t1="${E(t1 || '')}"`,
+    `data-lq-t2="${E(t2 || '')}"`,
+    `data-lq-r1="${E(r1 || '')}"`,
+    `data-lq-r2="${E(r2 || '')}"`,
+    `data-lq-split="${isSplit ? '1' : '0'}"`,
+    `data-lq-date="${E(dateStr || '')}"`,
+    `data-lq-group="${Number(group) || 1}"`,
+  ].join(' ');
+}
+
 function swapCellState(cls, day, slot) {
   const src = S.swapSource;
   if (!S.editMode || !src) return { clsName: '', title: '', kind: '' };
@@ -40,14 +72,29 @@ function swapCellState(cls, day, slot) {
 
 function buildEditBannerHtml() {
   if (!S.editMode || !isAdminUser()) return '';
+  const helpBtn = `<button type="button" class="btn-mini" data-action="toggleSwapHelp">ℹ️ Как работает?</button>`;
+  const helpCard = S.swapHelpOpen ? `
+    <div id="swapHelpCard" class="swap-help-card">
+      <div><b>Как подбираются доступные слоты:</b></div>
+      <div>1. <b>Смена и лимиты класса:</b> учитываются разрешённые уроки смены и дневной максимум класса.</div>
+      <div>2. <b>Без «окон»:</b> в расписании класса не допускаются пустые окна, а 1-я смена начинается с 1-го урока.</div>
+      <div>3. <b>Учитель:</b> проверяются накладки в других классах, выходные и запрещённые слоты, а также макс. часов в день.</div>
+      <div>4. <b>Кабинет:</b> для Ф/К, Химии, Физики, Информатики и Труда подбирается свободный профильный кабинет.</div>
+      <div style="margin-top:4px">На телефоне в режиме правки можно как <b>нажать А → Б</b>, так и <b>зажать и перетащить</b> урок пальцем.</div>
+    </div>` : '';
+  const reasonBanner = S.swapReasonMsg ? `
+    <div id="swapReasonBanner" class="swap-reason-banner">
+      <span>🚫 <b>Нельзя переставить:</b> ${E(S.swapReasonMsg.reason || 'Конфликт расписания')}</span>
+      <button type="button" class="btn-mini" data-action="dismissSwapReason">✕</button>
+    </div>` : '';
   if (!S.swapSource) {
-    return `<div class="edit-banner"><span>✏️ Нажмите на урок для перестановки</span></div>`;
+    return `<div class="edit-banner"><span>✏️ Нажмите или перетащите урок (можно между днями недели)</span>${helpBtn}</div>${helpCard}${reasonBanner}`;
   }
   const src = S.swapSource;
   return `<div class="edit-banner active">
-    <span>Выбран: <b>${E(src.class_name)}</b> (${E(src.subject || 'урок')}) — выберите зелёный слот или отмените</span>
-    <button type="button" class="btn-mini" data-action="clearSwapSource">Отмена</button>
-  </div>`;
+    <span>Выбран: <b>${E(src.class_name)}</b> (${E(src.subject || 'урок')}) — перетащите или выберите зелёный слот</span>
+    <div style="display:flex;gap:6px;align-items:center">${helpBtn}<button type="button" class="btn-mini" data-action="clearSwapSource">Отмена</button></div>
+  </div>${helpCard}${reasonBanner}`;
 }
 
 function buildSelectorHtml() {
@@ -312,7 +359,7 @@ function buildSchoolMatrixHtml() {
               return `<td class="m-cell m-empty swap-valid" data-swap-cell="1" data-sw-day="${dayObj.day}" data-sw-slot="${sl.global_slot}" data-sw-cls="${E(cls.name)}" data-sw-subj="" data-sw-date="${E(dayDate)}" title="${E(sw.title)}"><span class="m-move-hint">+ Перенести</span></td>`;
             }
             if (sw.clsName === 'swap-invalid') {
-              return `<td class="m-cell m-empty swap-invalid" data-swap-cell="1" data-sw-day="${dayObj.day}" data-sw-slot="${sl.global_slot}" data-sw-cls="${E(cls.name)}" data-sw-subj="" data-sw-date="${E(dayDate)}" title="${E(sw.title)}"></td>`;
+              return `<td class="m-cell m-empty swap-invalid" data-swap-cell="1" data-sw-day="${dayObj.day}" data-sw-slot="${sl.global_slot}" data-sw-cls="${E(cls.name)}" data-sw-subj="" data-sw-date="${E(dayDate)}" data-sw-reason="${E(sw.title)}" title="${E(sw.title)}"><span style="font-size:10px;opacity:.7">ⓘ</span></td>`;
             }
           }
           return `<td></td>`;
@@ -321,8 +368,14 @@ function buildSchoolMatrixHtml() {
         const roomBadgeHtml = isAdmin
           ? `<span class="m-room clickable" ${buildFreeRoomAttrs(dayObj.day, sl.global_slot, cls.name, c.subject, c.room_1, c.room_2, c.is_split, dayDate, 1)}>${E(rooms)}</span>`
           : `<span class="m-room">${E(rooms)}</span>`;
+        const quickBtnHtml = (isAdmin && !editActive)
+          ? `<span role="button" tabindex="0" class="les-quick-btn" title="Замена / перенос / кабинет" ${buildLessonQuickAttrs(dayObj.day, sl.global_slot, cls.name, c.subject, c.teacher_1, c.teacher_2, c.room_1, c.room_2, c.is_split, dayDate, 1)}>▾</span>`
+          : '';
+        const tchLabel = c.is_split && c.teacher_2 ? `${shortLastName(c.teacher_1)} / ${shortLastName(c.teacher_2)}` : c.teacher_1;
         const tchTxt = S.schoolShowTeachers
-          ? `<div class="m-tch">${E(c.is_split && c.teacher_2 ? `${shortLastName(c.teacher_1)} / ${shortLastName(c.teacher_2)}` : c.teacher_1)}</div>`
+          ? (isAdmin
+            ? `<div class="m-tch clickable" ${buildFreeTeacherAttrs(dayObj.day, sl.global_slot, cls.name, c.subject, c.teacher_1, c.teacher_2, c.is_split, dayDate, 1)}>${E(tchLabel)}</div>`
+            : `<div class="m-tch">${E(tchLabel)}</div>`)
           : '';
         const isSel = !editActive && S.selectedSchoolCell &&
           S.selectedSchoolCell.day === dayObj.day &&
@@ -338,12 +391,12 @@ function buildSchoolMatrixHtml() {
         ].filter(Boolean).join(' ');
         const accent = colorForSubject(c.subject);
         const swapAttrs = editActive
-          ? `data-swap-cell="1" data-sw-day="${dayObj.day}" data-sw-slot="${sl.global_slot}" data-sw-cls="${E(cls.name)}" data-sw-subj="${E(c.subject)}" data-sw-date="${E(dayDate)}" draggable="true"${sw.title ? ` title="${E(sw.title)}"` : ''}`
+          ? `data-swap-cell="1" data-sw-day="${dayObj.day}" data-sw-slot="${sl.global_slot}" data-sw-cls="${E(cls.name)}" data-sw-subj="${E(c.subject)}" data-sw-date="${E(dayDate)}"${sw.clsName === 'swap-invalid' ? ` data-sw-reason="${E(sw.title || 'Недоступно')}"` : ''} draggable="true"${sw.title ? ` title="${E(sw.title)}"` : ''}`
           : `data-pick-cell="1" data-c-day="${dayObj.day}" data-c-slot="${sl.global_slot}" data-c-cls="${E(cls.name)}"`;
         return `
           <td class="${clsNames}" ${swapAttrs}>
             <div class="m-inner" style="border-left-color:${accent}">
-              <div class="m-subj">${E(lessonSubjLabel(c))}${roomBadgeHtml}</div>
+              <div class="m-subj">${E(lessonSubjLabel(c))}${roomBadgeHtml}${quickBtnHtml}</div>
               ${tchTxt}
             </div>
           </td>`;
@@ -380,6 +433,75 @@ function buildSchoolMatrixHtml() {
     </div>`;
 }
 
+function buildClassWeekGridHtml(d, isAdmin, editActive) {
+  const b = S.boot;
+  const activeClsName = (d.class && d.class.name) || S.selectedClass;
+  const clsShift = (d.class && d.class.shift) || 1;
+  const daysList = Array.isArray(d.days) ? d.days : [];
+  const validList = (editActive && S.swapSource && S.swapSource.class_name === activeClsName && S.swapTargets && Array.isArray(S.swapTargets.valid))
+    ? S.swapTargets.valid
+    : [];
+  const cols = daysList.map((dayObj, idx) => {
+    const dayIdx = dayObj.day !== undefined ? Number(dayObj.day) : idx;
+    const dayDate = (d.date && (d.effective_day === undefined || d.effective_day === null || Number(d.effective_day) === dayIdx))
+      ? String(d.date)
+      : '';
+    const lessons = Array.isArray(dayObj.lessons) ? dayObj.lessons : [];
+    const occSet = new Set(lessons.map(l => Number(l.global_slot)));
+    const emptyValid = validList.filter(v => Number(v.day) === dayIdx && !occSet.has(Number(v.slot)));
+    const items = lessons.map(l => {
+      const sw = editActive ? swapCellState(activeClsName, dayIdx, l.global_slot) : { clsName: '', title: '' };
+      const swAttrs = editActive
+        ? `data-swap-cell="1" data-sw-day="${dayIdx}" data-sw-slot="${l.global_slot}" data-sw-cls="${E(activeClsName)}" data-sw-subj="${E(l.subject)}" data-sw-date="${E(dayDate)}"${sw.clsName === 'swap-invalid' ? ` data-sw-reason="${E(sw.title || 'Недоступно')}"` : ''} draggable="true"${sw.title ? ` title="${E(sw.title)}"` : ''}`
+        : '';
+      const roomTxt = l.is_split && l.room_2 ? `${l.room_1}/${l.room_2}` : l.room_1;
+      const roomPill = isAdmin
+        ? `<span class="m-room clickable" ${buildFreeRoomAttrs(dayIdx, l.global_slot, activeClsName, l.subject, l.room_1, l.room_2, l.is_split, dayDate, l.group || 1)}>${E(roomTxt)}</span>`
+        : `<span class="m-room">${E(roomTxt)}</span>`;
+      const quickBtn = (isAdmin && !editActive)
+        ? `<span role="button" tabindex="0" class="les-quick-btn" title="Быстрые действия" ${buildLessonQuickAttrs(dayIdx, l.global_slot, activeClsName, l.subject, l.teacher_1, l.teacher_2, l.room_1, l.room_2, l.is_split, dayDate, l.group || 1)}>▾</span>`
+        : '';
+      const tchTxt = l.is_split && l.teacher_2 ? `${shortLastName(l.teacher_1)} / ${shortLastName(l.teacher_2)}` : l.teacher_1;
+      const tchNode = isAdmin
+        ? `<div class="m-tch clickable" ${buildFreeTeacherAttrs(dayIdx, l.global_slot, activeClsName, l.subject, l.teacher_1, l.teacher_2, l.is_split, dayDate, 1)}>${E(tchTxt)}</div>`
+        : `<div class="m-tch">${E(tchTxt)}</div>`;
+      return {
+        slot: Number(l.global_slot),
+        html: `
+          <div class="class-week-item ${sw.clsName}" ${swAttrs}>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
+              <b>${l.local_slot} ур. · ${E(lessonSubjLabel(l))}</b>
+              <span style="display:inline-flex;align-items:center;gap:3px">${roomPill}${quickBtn}</span>
+            </div>
+            ${tchNode}
+          </div>`,
+      };
+    });
+    emptyValid.forEach(v => {
+      const gs = Number(v.slot);
+      const loc = clsShift === 2 ? gs - 7 : gs;
+      items.push({
+        slot: gs,
+        html: `
+          <div class="class-week-item swap-valid" data-swap-cell="1" data-sw-day="${dayIdx}" data-sw-slot="${gs}" data-sw-cls="${E(activeClsName)}" data-sw-subj="" data-sw-date="${E(dayDate)}" title="Перенести сюда">
+            <span class="m-move-hint">${loc} ур. · + Перенести</span>
+          </div>`,
+      });
+    });
+    items.sort((a, b2) => a.slot - b2.slot);
+    const dayTitle = (b.day_names && b.day_names[dayIdx]) || dayObj.name || `День ${dayIdx + 1}`;
+    return `
+      <div class="class-week-col">
+        <div class="class-week-hdr">
+          <span>${E(dayTitle)}</span>
+          <span class="tch-subj">${lessons.length} ур.</span>
+        </div>
+        ${items.length ? items.map(x => x.html).join('') : `<div class="tch-subj">Уроков нет</div>`}
+      </div>`;
+  }).join('');
+  return `<div id="classWeekGrid" class="class-week-grid">${cols}</div>`;
+}
+
 function buildSchedBodyHtml() {
   if (S.mode === 'school') return buildSchoolMatrixHtml();
   const b = S.boot;
@@ -387,16 +509,26 @@ function buildSchedBodyHtml() {
   const isAdmin = isAdminUser();
   const editActive = isAdmin && S.mode === 'class' && S.editMode;
   const dayCounts = (d && d.days) ? d.days.map(x => x.lessons.length) : null;
+  const activeClsForBadge = S.mode === 'class' ? ((d && d.class && d.class.name) || S.selectedClass) : '';
+  const validTargetsAll = (editActive && S.swapSource && S.swapSource.class_name === activeClsForBadge && S.swapTargets && Array.isArray(S.swapTargets.valid))
+    ? S.swapTargets.valid
+    : [];
 
   const dayBtns = `<div class="days">${b.day_short.map((n, i) => {
     const cnt = dayCounts ? `<span class="d-cnt">${dayCounts[i]} ур.</span>` : '';
+    const swDayCnt = validTargetsAll.filter(v => Number(v.day) === i).length;
+    const swBadge = swDayCnt > 0 ? `<span class="d-sw-badge">+${swDayCnt}</span>` : '';
     const isToday = i === realTodayIdx ? ' today' : '';
     const isOn = S.selectedDay === i ? ' on' : '';
-    return `<button class="day-btn${isToday}${isOn}" data-pick-day="${i}"><span class="d-name">${n}</span>${cnt}</button>`;
-  }).join('')}</div>`;
+    return `<button class="day-btn${isToday}${isOn}" data-pick-day="${i}"><span class="d-name">${n}</span>${cnt}${swBadge}</button>`;
+  }).join('')}${S.mode === 'class' ? `<button class="day-btn${S.selectedDay === -1 ? ' on' : ''}" data-pick-day="-1"><span class="d-name">Неделя</span><span class="d-cnt">Пн–Пт</span></button>` : ''}</div>`;
 
   const editBannerHtml = (S.mode === 'class' && isAdmin) ? buildEditBannerHtml() : '';
   if (!d) return buildMetaStripHtml() + dayBtns + editBannerHtml + `<div class="empty">Нет данных</div>`;
+
+  if (S.mode === 'class' && S.selectedDay === -1) {
+    return `${buildMetaStripHtml()}${dayBtns}${editBannerHtml}${buildClassWeekGridHtml(d, isAdmin, editActive)}`;
+  }
 
   let lessons = [];
   let emptyText = 'Уроков нет';
@@ -438,35 +570,42 @@ function buildSchedBodyHtml() {
     let rightHtml = '';
 
     if (S.mode === 'class') {
+      const lesDayForFt = l.day !== undefined ? l.day : S.selectedDay;
       const teachersLine = l.is_split && l.teacher_2
-        ? `<div class="split-line"><span>1 гр · ${E(l.teacher_1)}</span><span>каб. ${E(l.room_1)}</span></div>
-           <div class="split-line"><span>2 гр · ${E(l.teacher_2)}</span><span>каб. ${E(l.room_2)}</span></div>`
-        : `<div class="les-sub">${E(l.teacher_1)}</div>`;
+        ? `<div class="split-line">${isAdmin ? `<span role="button" tabindex="0" class="les-tch-click" ${buildFreeTeacherAttrs(lesDayForFt, l.global_slot, activeClsName || l.class_name, l.subject, l.teacher_1, l.teacher_2, l.is_split, activeDate, 1)}>1 гр · ${E(l.teacher_1)}</span>` : `<span>1 гр · ${E(l.teacher_1)}</span>`}<span>каб. ${E(l.room_1)}</span></div>
+           <div class="split-line">${isAdmin ? `<span role="button" tabindex="0" class="les-tch-click" ${buildFreeTeacherAttrs(lesDayForFt, l.global_slot, activeClsName || l.class_name, l.subject_2 || l.subject, l.teacher_1, l.teacher_2, l.is_split, activeDate, 2)}>2 гр · ${E(l.teacher_2)}</span>` : `<span>2 гр · ${E(l.teacher_2)}</span>`}<span>каб. ${E(l.room_2)}</span></div>`
+        : `<div class="les-sub">${isAdmin ? `<span role="button" tabindex="0" class="les-tch-click" ${buildFreeTeacherAttrs(lesDayForFt, l.global_slot, activeClsName || l.class_name, l.subject, l.teacher_1, l.teacher_2, l.is_split, activeDate, 1)}>${E(l.teacher_1)}</span>` : E(l.teacher_1)}</div>`;
       const topicHtml = l.topic
         ? `<div class="les-topic">📚 ${E(l.topic)}${l.topic_part ? ` (${E(l.topic_part)})` : ''}</div>`
         : '';
       const roomTxt = l.is_split && l.room_2 ? `${E(l.room_1)} / ${E(l.room_2)}` : E(l.room_1);
+      const quickTag = (isAdmin && !editActive)
+        ? `<span role="button" tabindex="0" class="les-quick-btn" title="Быстрые действия" ${buildLessonQuickAttrs(lesDayForFt, l.global_slot, activeClsName || l.class_name, l.subject, l.teacher_1, l.teacher_2, l.room_1, l.room_2, l.is_split, activeDate, l.group || 1)}>▾</span>`
+        : '';
       midHtml = `
-        <div class="les-title-row">${nowDot}<span class="les-subj">${E(lessonSubjLabel(l))}</span>${subTag}</div>
+        <div class="les-title-row">${nowDot}<span class="les-subj">${E(lessonSubjLabel(l))}</span>${subTag}${quickTag}</div>
         ${teachersLine}
         ${topicHtml}`;
       if (roomTxt) {
         rightHtml = isAdmin
-          ? `<div class="room-pill clickable" ${buildFreeRoomAttrs(l.day !== undefined ? l.day : S.selectedDay, l.global_slot, activeClsName || l.class_name, l.subject, l.room_1, l.room_2, l.is_split, activeDate, l.group || 1)}>${roomTxt}</div>`
+          ? `<div class="room-pill clickable" ${buildFreeRoomAttrs(lesDayForFt, l.global_slot, activeClsName || l.class_name, l.subject, l.room_1, l.room_2, l.is_split, activeDate, l.group || 1)}>${roomTxt}</div>`
           : `<div class="room-pill">${roomTxt}</div>`;
       }
     } else if (S.mode === 'teacher') {
       const grp = l.group ? ` · ${l.group} гр.` : '';
+      const frSlotT = l.global_slot !== undefined ? l.global_slot : (l.shift === 2 ? Number(l.local_slot) + 7 : Number(l.local_slot));
+      const frGroupT = l.is_split ? (Number(l.group) === 2 ? 2 : 1) : (Number(l.group) || 1);
+      const frRoom1T = l.room_1 || (frGroupT === 2 ? '' : (l.room || ''));
+      const frRoom2T = l.is_split ? (l.room_2 || (frGroupT === 2 ? (l.room || '') : '')) : '';
+      const quickTagT = isAdmin
+        ? `<span role="button" tabindex="0" class="les-quick-btn" title="Быстрые действия" ${buildLessonQuickAttrs(l.day !== undefined ? l.day : S.selectedDay, frSlotT, l.class_name, l.subject, frGroupT === 2 ? '' : S.selectedTeacher, frGroupT === 2 ? S.selectedTeacher : '', frRoom1T, frRoom2T, l.is_split, activeDate, frGroupT)}>▾</span>`
+        : '';
       midHtml = `
-        <div class="les-title-row">${nowDot}<span class="cls-tag">${E(l.class_name)}</span><span class="les-subj">${E(lessonSubjLabel(l))}</span>${subTag}</div>
+        <div class="les-title-row">${nowDot}<span class="cls-tag">${E(l.class_name)}</span><span class="les-subj">${E(lessonSubjLabel(l))}</span>${subTag}${quickTagT}</div>
         <div class="les-sub">${l.shift} смена${grp}</div>`;
       if (l.room) {
-        const frSlot = l.global_slot !== undefined ? l.global_slot : (l.shift === 2 ? Number(l.local_slot) + 7 : Number(l.local_slot));
-        const frGroup = l.is_split ? (Number(l.group) === 2 ? 2 : 1) : (Number(l.group) || 1);
-        const frRoom1 = l.room_1 || (frGroup === 2 ? '' : (l.room || ''));
-        const frRoom2 = l.is_split ? (l.room_2 || (frGroup === 2 ? (l.room || '') : '')) : '';
         rightHtml = isAdmin
-          ? `<div class="room-pill clickable" ${buildFreeRoomAttrs(l.day !== undefined ? l.day : S.selectedDay, frSlot, l.class_name, l.subject, frRoom1, frRoom2, l.is_split, activeDate, frGroup)}>${E(l.room)}</div>`
+          ? `<div class="room-pill clickable" ${buildFreeRoomAttrs(l.day !== undefined ? l.day : S.selectedDay, frSlotT, l.class_name, l.subject, frRoom1T, frRoom2T, l.is_split, activeDate, frGroupT)}>${E(l.room)}</div>`
           : `<div class="room-pill">${E(l.room)}</div>`;
       }
     } else {
@@ -484,7 +623,7 @@ function buildSchedBodyHtml() {
     const lesDay = l.day !== undefined ? l.day : S.selectedDay;
     const sw = editActive ? swapCellState(activeClsName, lesDay, l.global_slot) : { clsName: '', title: '' };
     const rowAttrs = editActive
-      ? `data-swap-cell="1" data-sw-day="${lesDay}" data-sw-slot="${l.global_slot}" data-sw-cls="${E(activeClsName)}" data-sw-subj="${E(l.subject)}" data-sw-date="${E(activeDate)}" draggable="true"${sw.title ? ` title="${E(sw.title)}"` : ''}`
+      ? `data-swap-cell="1" data-sw-day="${lesDay}" data-sw-slot="${l.global_slot}" data-sw-cls="${E(activeClsName)}" data-sw-subj="${E(l.subject)}" data-sw-date="${E(activeDate)}"${sw.clsName === 'swap-invalid' ? ` data-sw-reason="${E(sw.title || 'Недоступно')}"` : ''} draggable="true"${sw.title ? ` title="${E(sw.title)}"` : ''}`
       : '';
     const mainAttrs = editActive ? '' : `data-expand-row="${idx}"`;
 

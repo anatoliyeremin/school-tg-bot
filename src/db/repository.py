@@ -325,7 +325,8 @@ class SchoolRepository:
                     title TEXT NOT NULL,
                     details TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'new',
-                    admin_note TEXT NOT NULL DEFAULT ''
+                    admin_note TEXT NOT NULL DEFAULT '',
+                    photo_path TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback_items(status, id DESC);
 
@@ -362,6 +363,7 @@ class SchoolRepository:
                 ("curriculum", "required_room_1", "TEXT"),
                 ("curriculum", "required_room_2", "TEXT"),
                 ("daily_overrides", "cancelled_group", "INTEGER"),
+                ("feedback_items", "photo_path", "TEXT NOT NULL DEFAULT ''"),
             ]
             for tbl, col, col_type in migrations:
                 async with db.execute(f"PRAGMA table_info({tbl})") as cur:
@@ -818,6 +820,32 @@ class SchoolRepository:
             await db.commit()
             return (cur.rowcount or 0) > 0
 
+    async def update_master_lesson_teacher(
+        self,
+        class_name: str,
+        day: int,
+        global_slot: int,
+        *,
+        new_teacher_1: str | None = None,
+        new_teacher_2: str | None = None,
+    ) -> bool:
+        sets: list[str] = []
+        params: list[object] = []
+        if new_teacher_1 is not None:
+            sets.append("teacher_1 = ?")
+            params.append(new_teacher_1)
+        if new_teacher_2 is not None:
+            sets.append("teacher_2 = ?")
+            params.append(new_teacher_2)
+        if not sets:
+            return False
+        params.extend([day, global_slot, class_name])
+        sql = f"UPDATE master_schedule SET {', '.join(sets)} WHERE day = ? AND global_slot = ? AND class_name = ?"
+        async with self._conn() as db:
+            cur = await db.execute(sql, params)
+            await db.commit()
+            return (cur.rowcount or 0) > 0
+
     async def swap_master_lessons(
         self,
         class_name: str,
@@ -1209,6 +1237,7 @@ class SchoolRepository:
     # ------------------------------------------------------------------
     @staticmethod
     def _row_to_feedback(r: aiosqlite.Row) -> FeedbackItem:
+        keys = set(r.keys())
         return FeedbackItem(
             id=r["id"],
             created_at=r["created_at"],
@@ -1223,6 +1252,7 @@ class SchoolRepository:
             details=r["details"],
             status=r["status"],
             admin_note=r["admin_note"],
+            photo_path=str(r["photo_path"] or "") if "photo_path" in keys else "",
         )
 
     async def _sync_feedback_jsonl(self) -> None:
@@ -1239,8 +1269,8 @@ class SchoolRepository:
         async with self._conn() as db:
             cur = await db.execute(
                 """INSERT INTO feedback_items
-                   (created_at, user_id, username, user_name, user_role, category, priority, screen_context, title, details, status, admin_note)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (created_at, user_id, username, user_name, user_role, category, priority, screen_context, title, details, status, admin_note, photo_path)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     item.created_at,
                     item.user_id,
@@ -1254,6 +1284,7 @@ class SchoolRepository:
                     item.details,
                     item.status,
                     item.admin_note,
+                    item.photo_path,
                 ),
             )
             item_id = cur.lastrowid
@@ -1261,6 +1292,12 @@ class SchoolRepository:
         saved = item.model_copy(update={"id": item_id})
         await self._sync_feedback_jsonl()
         return saved
+
+    async def get_feedback_item(self, item_id: int) -> FeedbackItem | None:
+        async with self._conn() as db:
+            async with db.execute("SELECT * FROM feedback_items WHERE id = ?", (item_id,)) as cur:
+                r = await cur.fetchone()
+        return self._row_to_feedback(r) if r else None
 
     async def list_feedback(
         self,

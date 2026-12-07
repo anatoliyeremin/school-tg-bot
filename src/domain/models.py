@@ -270,6 +270,7 @@ class FeedbackItem(BaseModel):
     details: str = ""
     status: Literal["new", "planned", "done", "rejected"] = "new"
     admin_note: str = ""
+    photo_path: str = ""
 
 
 class BellPresetSlot(BaseModel):

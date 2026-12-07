@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from typing import Iterable
 
 from src.domain.bells import global_to_shift_lesson
 from src.domain.constants import (
@@ -450,3 +451,76 @@ def compute_valid_swap_targets(
                 invalid.append({"day": day_b, "slot": slot_b, "reason": "; ".join(reasons)})
 
     return {"valid": valid, "invalid": invalid}
+
+
+def find_free_teachers_for_slot(
+    lessons_in_slot: list[ScheduledLesson],
+    all_day_lessons: list[ScheduledLesson],
+    teachers: list[Teacher],
+    *,
+    day: int,
+    slot: int,
+    subject: str = "",
+    current_teacher: str = "",
+    exclude_teacher: str = "",
+    absent_teachers: Iterable[str] | None = None,
+) -> dict:
+    """Classify all teachers for a target (day, slot) into specialists, other free, and busy/unavailable with reasons."""
+    busy_map = _busy_teacher_classes(lessons_in_slot)
+    day_load: dict[str, int] = defaultdict(int)
+    for les in all_day_lessons:
+        if les.day != day:
+            continue
+        for t_name in _lesson_teachers(les):
+            day_load[t_name] += 1
+
+    absent_set = set(absent_teachers or ())
+    slot_key = f"{day}:{slot}"
+    subj_cf = subject.strip().casefold()
+
+    subject_specialists: list[dict] = []
+    other_free: list[dict] = []
+    busy_or_unavailable: list[dict] = []
+
+    for teacher in sorted(teachers, key=lambda t: t.name):
+        is_spec = bool(subj_cf and any(s.strip().casefold() == subj_cf for s in teacher.subjects))
+        load = day_load.get(teacher.name, 0)
+        item = {
+            "name": teacher.name,
+            "subjects": list(teacher.subjects),
+            "home_room": teacher.home_room or "",
+            "day_load": load,
+            "max_hours_per_day": teacher.max_hours_per_day,
+            "is_current": teacher.name == current_teacher,
+            "is_specialist": is_spec,
+        }
+
+        reason = ""
+        if exclude_teacher and teacher.name == exclude_teacher:
+            reason = "Ведёт другую подгруппу"
+        elif teacher.name in absent_set:
+            reason = "Отсутствует"
+        elif teacher.name in busy_map and (teacher.name != current_teacher or len(busy_map[teacher.name]) > 1):
+            busy_classes = busy_map[teacher.name]
+            reason = f"Ведёт урок в {', '.join(busy_classes)}"
+        elif day in teacher.unavailable_days:
+            reason = "Методический/выходной день"
+        elif slot_key in teacher.unavailable_slots:
+            reason = "Запрещённый слот"
+        elif teacher.max_hours_per_day > 0 and teacher.name != current_teacher and load >= teacher.max_hours_per_day:
+            reason = "Достигнут лимит часов/день"
+
+        if reason:
+            busy_or_unavailable.append({**item, "reason": reason})
+        elif is_spec:
+            subject_specialists.append(item)
+        else:
+            other_free.append(item)
+
+    return {
+        "subject": subject,
+        "subject_specialists": subject_specialists,
+        "other_free": other_free,
+        "busy_or_unavailable": busy_or_unavailable,
+        "total_free": len(subject_specialists) + len(other_free),
+    }

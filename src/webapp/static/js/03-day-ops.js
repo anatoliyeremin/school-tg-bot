@@ -244,17 +244,17 @@ function buildDaySubsViewHtml() {
 
   const controls = `
     <div class="card" style="padding:12px 14px">
-      <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center">
-        <button class="btn" data-action="buildDaySchedule">${esc(_buildBtnLabel)}</button>
-        <button class="btn sec" data-action="togglePicker">Учителя (${totalPickedTeachers})</button>
-        <button class="btn sec" data-action="exportDayExcel">📥 Excel на день</button>
-        <button class="btn sec" data-action="exportDayPdf">📄 PDF на день</button>
+      <button class="btn" style="width:100%;justify-content:center;padding:11px;font-size:14px" data-action="buildDaySchedule">${esc(_buildBtnLabel)}</button>
+      <div class="day-actions-grid">
+        <button class="btn sec" data-action="togglePicker">👥 Учителя (${totalPickedTeachers})</button>
         <button class="btn sec" data-action="openPlannedAbsences">🏖 Отпуска</button>
+        <button class="btn sec" data-action="exportDayExcel">📥 Excel</button>
+        <button class="btn sec" data-action="exportDayPdf">📄 PDF</button>
         <button class="btn sec" data-action="broadcastSubs">📢 Разослать</button>
         <button class="btn sec" data-action="toggleShortened" data-enable="${shActive ? 'false' : 'true'}">${shActive ? '⏱ Обычный день' : '⏱ Сокр. 30м/4ур'}</button>
-        ${bellPresetSelectHtml}
-        <button class="btn danger" data-action="clearSubs">🗑 Сбросить всё</button>
+        <div class="full">${bellPresetSelectHtml}</div>
       </div>
+      <button class="btn danger" style="width:100%;justify-content:center;margin-top:8px" data-action="clearSubs">🗑 Сбросить всё</button>
       ${picker}
     </div>`;
 
@@ -577,26 +577,19 @@ function renderSubs() {
   const dateOptions = (S.selectedDate && !baseDates.includes(S.selectedDate))
     ? [S.selectedDate, ...baseDates]
     : baseDates;
-  const quickDates = baseDates.slice(0, 5);
-  const quickDateChips = quickDates.length ? `
-    <div class="chips" style="margin-top:0;margin-bottom:10px">
-      ${quickDates.map(dt => `<button type="button" class="tag-pill${S.selectedDate === dt ? ' on' : ''}" data-pick-sub-date="${esc(dt)}">${esc(formatDdMm(dt))}</button>`).join('')}
-    </div>` : '';
   const dateSelect = `
     <div class="cal-wrap">
-      <div class="date-row">
+      <div class="day-date-hero">
+        <button type="button" class="day-date-step" data-step-sub-date="-1" aria-label="Предыдущий учебный день">‹</button>
         <button type="button" class="cal-trigger" id="calPickerTrigger" data-action="toggleCalPopup">📅 ${esc(formatDateHuman(S.selectedDate))} ▾</button>
-        <div class="select-wrap">
-          <select id="subDateSelect" class="hig-select" aria-label="Дата замен">
-            ${dateOptions.map(dt => `<option value="${esc(dt)}"${S.selectedDate === dt ? ' selected' : ''}>Дата: ${esc(dt)}</option>`).join('')}
-          </select>
-          ${CHEVRON_SVG}
-        </div>
-        <input type="date" id="dayDatePicker" class="hig-input cal-date-compact" value="${esc(S.selectedDate || '')}" aria-label="Выбрать дату" />
+        <button type="button" class="day-date-step" data-step-sub-date="1" aria-label="Следующий учебный день">›</button>
       </div>
+      <select id="subDateSelect" class="hig-select sr-only-input" aria-label="Дата замен">
+        ${dateOptions.map(dt => `<option value="${esc(dt)}"${S.selectedDate === dt ? ' selected' : ''}>Дата: ${esc(dt)}</option>`).join('')}
+      </select>
+      <input type="date" id="dayDatePicker" class="hig-input sr-only-input" value="${esc(S.selectedDate || '')}" aria-label="Выбрать дату" />
       ${S.calOpen ? buildCustomCalendarPopupHtml() : ''}
-    </div>
-    ${quickDateChips}`;
+    </div>`;
 
   if (!d) return dateSelect + `<div class="empty">Загрузка данных дня…</div>`;
 

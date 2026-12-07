@@ -227,6 +227,45 @@ def build_room_change_override(
     )
 
 
+def build_teacher_change_override(
+    lesson: ScheduledLesson,
+    new_teacher: str,
+    *,
+    date_str: str,
+    group: int = 1,
+    existing_override: DailyOverride | None = None,
+    reason: str = "Смена учителя",
+) -> DailyOverride:
+    """Build a 'replace' DailyOverride updating teacher_1 or teacher_2 while preserving rooms and other subgroup."""
+    t_clean = new_teacher.strip()
+    base_t1 = (existing_override.new_teacher_1 if existing_override else None) or lesson.teacher_1
+    base_t2 = ((existing_override.new_teacher_2 if existing_override else None) or lesson.teacher_2) if lesson.is_split else None
+    base_r1 = (existing_override.new_room_1 if existing_override else None) or lesson.room_1
+    base_r2 = ((existing_override.new_room_2 if existing_override else None) or lesson.room_2) if lesson.is_split else None
+    if lesson.is_split and group == 2:
+        t1 = base_t1
+        t2 = t_clean or base_t2
+    else:
+        t1 = t_clean or base_t1
+        t2 = base_t2
+    return DailyOverride(
+        date_str=date_str,
+        class_name=lesson.class_name,
+        day=lesson.day,
+        global_slot=lesson.global_slot,
+        action="replace",
+        subject=lesson.subject,
+        subject_2=lesson.subject_2,
+        is_split=lesson.is_split,
+        new_teacher_1=t1,
+        new_room_1=base_r1,
+        new_teacher_2=t2 if lesson.is_split else None,
+        new_room_2=base_r2 if lesson.is_split else None,
+        original_slot=lesson.global_slot,
+        reason=reason.strip() or "Смена учителя",
+    )
+
+
 def build_cancel_override(
     date_str: str,
     lesson: ScheduledLesson,

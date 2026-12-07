@@ -478,6 +478,287 @@ async function openFreeRoomsSheet(ctx) {
   await loadAndRenderFreeRoomsSheet();
 }
 
+function renderFreeTeachersSheetContent(ctx, data, errMsg) {
+  const c = ctx || {};
+  const grp = Number(c.group) === 2 ? 2 : 1;
+  const curTeacher = c.is_split && grp === 2 ? (c.teacher2 || '') : (c.teacher1 || '');
+  const scope = c.date ? (c.scope || 'day') : 'master';
+  const scopeBar = c.date ? `
+    <div class="seg" style="margin-bottom:8px">
+      <button type="button" class="${scope === 'day' ? 'on' : ''}" data-ft-scope="day">На день (${E(formatDdMm(c.date))})</button>
+      <button type="button" class="${scope === 'master' ? 'on' : ''}" data-ft-scope="master">На весь год</button>
+    </div>` : '';
+  const groupBar = c.is_split ? `
+    <div class="seg" style="margin-bottom:8px">
+      <button type="button" class="${grp === 1 ? 'on' : ''}" data-ft-group="1">1 гр. (${E(c.teacher1 || '—')})</button>
+      <button type="button" class="${grp === 2 ? 'on' : ''}" data-ft-group="2">2 гр. (${E(c.teacher2 || '—')})</button>
+    </div>` : '';
+
+  let body = '';
+  if (errMsg) {
+    body = `<div class="empty" style="margin:8px 0">${E(errMsg)}</div>`;
+  } else if (!data) {
+    body = `<div class="empty" style="margin:8px 0">Поиск свободных учителей…</div>`;
+  } else {
+    const renderTeacherList = (title, items) => {
+      if (!Array.isArray(items) || !items.length) return '';
+      const btns = items.map(t => `
+        <button type="button" class="pick-item${t.is_current ? ' sel-green' : ''}" style="display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%" data-apply-free-teacher="${E(t.name)}">
+          <span><b>${E(t.name)}</b>${t.home_room ? ` · каб. ${E(t.home_room)}` : ''}</span>
+          <span class="room-pill">${Number(t.day_load || 0)}/${Number(t.max_hours_per_day || 7)} ур.${t.is_current ? ' ✓' : ''}</span>
+        </button>`).join('');
+      return `
+        <div class="section-hdr" style="padding:8px 2px 5px">${E(title)} (${items.length})</div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:6px">${btns}</div>`;
+    };
+    const busy = Array.isArray(data.busy_or_unavailable) ? data.busy_or_unavailable : [];
+    const busyHtml = busy.length ? `
+      <details style="margin-top:8px">
+        <summary style="cursor:pointer;font-size:12.5px;color:var(--subtitle);padding:4px 2px">Занятые / недоступные (${busy.length})</summary>
+        <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px">
+          ${busy.map(t => `<div class="simple-row" style="padding:6px 8px"><span style="font-size:12.5px"><b>${E(t.name)}</b></span><span class="tch-subj">${E(t.reason || 'Занят')}</span></div>`).join('')}
+        </div>
+      </details>` : '';
+    const listsHtml =
+      renderTeacherList('Свободные предметники', data.subject_specialists) +
+      renderTeacherList('Другие свободные учителя', data.other_free);
+    body = (listsHtml || `<div class="empty" style="margin:8px 0">Нет свободных учителей на этот слот</div>`) + busyHtml;
+  }
+
+  const jumpBtn = curTeacher
+    ? `<button type="button" class="btn sec" style="width:100%;justify-content:center;margin-top:10px" data-jump-teacher-sched="${E(curTeacher)}">Открыть расписание: ${E(curTeacher)}</button>`
+    : '';
+
+  return `
+    <div class="sheet-hdr">
+      <div>
+        <div class="sheet-title">👤 Свободные учителя</div>
+        <div class="tch-subj">${E(c.class_name || '')}${c.subject ? ` · ${E(c.subject)}` : ''}${c.slot ? ` · слот ${Number(c.slot)}` : ''}</div>
+      </div>
+      <button type="button" class="sheet-close" id="actionCloseBtn" aria-label="Закрыть">✕</button>
+    </div>
+    ${scopeBar}
+    ${groupBar}
+    <div style="max-height:54vh;overflow-y:auto">${body}</div>
+    ${jumpBtn}`;
+}
+
+async function loadAndRenderFreeTeachersSheet() {
+  const c = S.freeTeacherCtx;
+  if (!c) return;
+  openActionSheet(renderFreeTeachersSheetContent(c, null, ''));
+  const grp = Number(c.group) === 2 ? 2 : 1;
+  const curT = c.is_split && grp === 2 ? (c.teacher2 || '') : (c.teacher1 || '');
+  const exclT = c.is_split ? (grp === 2 ? (c.teacher1 || '') : (c.teacher2 || '')) : '';
+  const scope = c.date ? (c.scope || 'day') : 'master';
+  const params = new URLSearchParams({
+    slot: String(Number(c.slot || 1)),
+    subject: String(c.subject || ''),
+    current_teacher: String(curT || ''),
+    exclude_teacher: String(exclT || ''),
+    scope,
+  });
+  if (scope === 'day' && c.date) {
+    params.set('date', String(c.date));
+  } else {
+    params.set('day', String(Number(c.day ?? S.selectedDay ?? 0)));
+  }
+  try {
+    const res = await api(`/api/admin/free-teachers?${params.toString()}`);
+    if (S.actionOpen && S.freeTeacherCtx) {
+      openActionSheet(renderFreeTeachersSheetContent(S.freeTeacherCtx, res, ''));
+    }
+  } catch (e) {
+    if (S.actionOpen && S.freeTeacherCtx) {
+      openActionSheet(renderFreeTeachersSheetContent(S.freeTeacherCtx, null, e.message || 'Ошибка загрузки'));
+    }
+  }
+}
+
+async function openFreeTeachersSheet(ctx) {
+  const c = Object.assign({}, ctx || {});
+  c.scope = c.date ? (c.scope || 'day') : 'master';
+  c.group = Number(c.group) === 2 ? 2 : 1;
+  S.freeTeacherCtx = c;
+  S.freeRoomCtx = null;
+  S.quickLessonCtx = null;
+  await loadAndRenderFreeTeachersSheet();
+}
+
+function renderLessonQuickSheet() {
+  const c = S.quickLessonCtx;
+  if (!c) return;
+  const scope = c.date ? (c.scope || 'day') : 'master';
+  const grp = Number(c.group) === 2 ? 2 : 1;
+  const dayNames = (S.boot && S.boot.day_short) || ['Пн', 'Вт', 'Ср', 'Чт', 'Пт'];
+  const scopeBar = c.date ? `
+    <div class="seg" style="margin-bottom:8px">
+      <button type="button" class="${scope === 'day' ? 'on' : ''}" data-lq-scope="day">На день (${E(formatDdMm(c.date))})</button>
+      <button type="button" class="${scope === 'master' ? 'on' : ''}" data-lq-scope="master">На весь год</button>
+    </div>` : '';
+  const tabBar = `
+    <div class="seg" style="margin-bottom:8px">
+      <button type="button" class="${S.quickLessonTab === 'swap' ? 'on' : ''}" data-lq-tab="swap">🔄 Перенос</button>
+      <button type="button" class="${S.quickLessonTab === 'teacher' ? 'on' : ''}" data-lq-tab="teacher">👤 Учитель</button>
+      <button type="button" class="${S.quickLessonTab === 'room' ? 'on' : ''}" data-lq-tab="room">🚪 Кабинет</button>
+    </div>`;
+  const groupBar = (c.is_split && S.quickLessonTab !== 'swap') ? `
+    <div class="seg" style="margin-bottom:8px">
+      <button type="button" class="${grp === 1 ? 'on' : ''}" data-lq-group="1">1 гр.</button>
+      <button type="button" class="${grp === 2 ? 'on' : ''}" data-lq-group="2">2 гр.</button>
+    </div>` : '';
+
+  let body = '';
+  if (S.quickLessonTab === 'swap') {
+    const swData = S.quickLessonSwapData;
+    if (!swData) {
+      body = `<div class="empty" style="margin:8px 0">Загрузка вариантов переноса…</div>`;
+    } else if (swData.error) {
+      body = `<div class="empty" style="margin:8px 0">${E(swData.error)}</div>`;
+    } else {
+      const valid = Array.isArray(swData.valid) ? swData.valid : [];
+      const invalid = Array.isArray(swData.invalid) ? swData.invalid : [];
+      const validHtml = valid.length ? valid.map(v => {
+        const dLbl = dayNames[Number(v.day)] || `Д${Number(v.day) + 1}`;
+        const loc = Number(v.slot) >= 8 ? `${Number(v.slot) - 7} ур.(2см)` : `${Number(v.slot)} ур.`;
+        const rc = (v.room_changes && v.room_changes.length) ? ` · ${v.room_changes.join('; ')}` : '';
+        return `
+          <button type="button" class="pick-item sel-green" style="display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%" data-lq-exec-swap="1" data-day="${Number(v.day)}" data-slot="${Number(v.slot)}">
+            <span><b>${E(dLbl)} · ${E(loc)}</b>${E(rc)}</span>
+            <span class="ok-tag">${v.kind === 'move' ? 'Перенести' : 'Поменять'}</span>
+          </button>`;
+      }).join('') : `<div class="empty" style="margin:6px 0">Нет доступных слотов без конфликтов</div>`;
+      const invalidHtml = invalid.length ? `
+        <details style="margin-top:8px">
+          <summary style="cursor:pointer;font-size:12.5px;color:var(--subtitle);padding:4px 2px">Почему другие слоты недоступны (${invalid.length})</summary>
+          <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px">
+            ${invalid.map(inv => {
+              const dLbl = dayNames[Number(inv.day)] || `Д${Number(inv.day) + 1}`;
+              const loc = Number(inv.slot) >= 8 ? `${Number(inv.slot) - 7} ур.(2см)` : `${Number(inv.slot)} ур.`;
+              return `<div class="simple-row" style="padding:6px 8px;flex-direction:column;align-items:flex-start;gap:2px"><b style="font-size:12px">${E(dLbl)} · ${E(loc)}</b><span class="tch-subj">${E(inv.reason || 'Конфликт')}</span></div>`;
+            }).join('')}
+          </div>
+        </details>` : '';
+      body = `<div style="display:flex;flex-direction:column;gap:6px">${validHtml}</div>${invalidHtml}`;
+    }
+  } else if (S.quickLessonTab === 'teacher') {
+    const td = S.quickLessonTeachersData;
+    if (!td) {
+      body = `<div class="empty" style="margin:8px 0">Загрузка свободных учителей…</div>`;
+    } else if (td.error) {
+      body = `<div class="empty" style="margin:8px 0">${E(td.error)}</div>`;
+    } else {
+      const renderT = (title, list) => (!list || !list.length) ? '' : `
+        <div class="section-hdr" style="padding:6px 2px 4px">${E(title)} (${list.length})</div>
+        <div style="display:flex;flex-direction:column;gap:5px">${list.map(t => `
+          <button type="button" class="pick-item${t.is_current ? ' sel-green' : ''}" style="display:flex;justify-content:space-between;align-items:center;width:100%" data-lq-apply-teacher="${E(t.name)}">
+            <span><b>${E(t.name)}</b></span>
+            <span class="room-pill">${Number(t.day_load || 0)}/${Number(t.max_hours_per_day || 7)} ур.${t.is_current ? ' ✓' : ''}</span>
+          </button>`).join('')}</div>`;
+      const busy = Array.isArray(td.busy_or_unavailable) ? td.busy_or_unavailable : [];
+      body = (renderT('Свободные предметники', td.subject_specialists) + renderT('Другие свободные', td.other_free)) || `<div class="empty" style="margin:6px 0">Нет свободных учителей</div>`;
+      if (busy.length) {
+        body += `<details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px;color:var(--subtitle)">Занятые (${busy.length})</summary><div style="display:flex;flex-direction:column;gap:4px;margin-top:5px">${busy.map(t => `<div class="simple-row" style="padding:5px 8px"><span style="font-size:12px"><b>${E(t.name)}</b></span><span class="tch-subj">${E(t.reason || '')}</span></div>`).join('')}</div></details>`;
+      }
+    }
+  } else {
+    const rd = S.quickLessonRoomsData;
+    if (!rd) {
+      body = `<div class="empty" style="margin:8px 0">Загрузка свободных кабинетов…</div>`;
+    } else if (rd.error) {
+      body = `<div class="empty" style="margin:8px 0">${E(rd.error)}</div>`;
+    } else {
+      const renderR = (title, list) => (!list || !list.length) ? '' : `
+        <div class="section-hdr" style="padding:6px 2px 4px">${E(title)} (${list.length})</div>
+        <div style="display:flex;flex-direction:column;gap:5px">${list.map(r => `
+          <button type="button" class="pick-item${r.is_current ? ' sel-green' : ''}" style="display:flex;justify-content:space-between;align-items:center;width:100%" data-lq-apply-room="${E(r.number)}">
+            <span><b>каб. ${E(r.number)}</b> · ${Number(r.floor || 1)} эт.</span>
+            <span class="room-pill">${E(r.room_type_label || r.room_type || '')}${r.is_current ? ' ✓' : ''}</span>
+          </button>`).join('')}</div>`;
+      body = (renderR('Профильные', rd.preferred) + renderR('Обычные', rd.regular) + renderR('Другие', rd.other_specialized)) || `<div class="empty" style="margin:6px 0">Нет свободных кабинетов</div>`;
+    }
+  }
+
+  openActionSheet(`
+    <div class="sheet-hdr">
+      <div>
+        <div class="sheet-title">⚡ Быстрая правка урока</div>
+        <div class="tch-subj">${E(c.class_name || '')}${c.subject ? ` · ${E(c.subject)}` : ''}${c.slot ? ` · слот ${Number(c.slot)}` : ''}</div>
+      </div>
+      <button type="button" class="sheet-close" id="actionCloseBtn" aria-label="Закрыть">✕</button>
+    </div>
+    ${scopeBar}
+    ${tabBar}
+    ${groupBar}
+    <div style="max-height:54vh;overflow-y:auto">${body}</div>
+  `);
+}
+
+async function loadQuickLessonData() {
+  const c = S.quickLessonCtx;
+  if (!c) return;
+  const scope = c.date ? (c.scope || 'day') : 'master';
+  const grp = Number(c.group) === 2 ? 2 : 1;
+  renderLessonQuickSheet();
+  try {
+    if (S.quickLessonTab === 'swap') {
+      const p = new URLSearchParams({
+        class_name: String(c.class_name || ''),
+        day: String(Number(c.day ?? S.selectedDay ?? 0)),
+        slot: String(Number(c.slot || 1)),
+        scope,
+      });
+      if (scope === 'day' && c.date) p.set('date', String(c.date));
+      S.quickLessonSwapData = await api(`/api/admin/schedule/swap-targets?${p.toString()}`);
+    } else if (S.quickLessonTab === 'teacher') {
+      const curT = c.is_split && grp === 2 ? (c.teacher2 || '') : (c.teacher1 || '');
+      const exclT = c.is_split ? (grp === 2 ? (c.teacher1 || '') : (c.teacher2 || '')) : '';
+      const p = new URLSearchParams({
+        slot: String(Number(c.slot || 1)),
+        subject: String(c.subject || ''),
+        current_teacher: String(curT),
+        exclude_teacher: String(exclT),
+        scope,
+      });
+      if (scope === 'day' && c.date) p.set('date', String(c.date));
+      else p.set('day', String(Number(c.day ?? S.selectedDay ?? 0)));
+      S.quickLessonTeachersData = await api(`/api/admin/free-teachers?${p.toString()}`);
+    } else {
+      const curR = c.is_split && grp === 2 ? (c.room2 || '') : (c.room1 || '');
+      const exclR = c.is_split ? (grp === 2 ? (c.room1 || '') : (c.room2 || '')) : '';
+      const p = new URLSearchParams({
+        slot: String(Number(c.slot || 1)),
+        subject: String(c.subject || ''),
+        current_room: String(curR),
+        exclude_room: String(exclR),
+      });
+      if (scope === 'day' && c.date) p.set('date', String(c.date));
+      else p.set('day', String(Number(c.day ?? S.selectedDay ?? 0)));
+      S.quickLessonRoomsData = await api(`/api/admin/free-rooms?${p.toString()}`);
+    }
+  } catch (e) {
+    const errObj = { error: e.message || 'Ошибка загрузки' };
+    if (S.quickLessonTab === 'swap') S.quickLessonSwapData = errObj;
+    else if (S.quickLessonTab === 'teacher') S.quickLessonTeachersData = errObj;
+    else S.quickLessonRoomsData = errObj;
+  }
+  if (S.actionOpen && S.quickLessonCtx) renderLessonQuickSheet();
+}
+
+async function openLessonQuickSheet(ctx) {
+  const c = Object.assign({}, ctx || {});
+  c.scope = c.date ? (c.scope || 'day') : 'master';
+  c.group = Number(c.group) === 2 ? 2 : 1;
+  S.quickLessonCtx = c;
+  S.quickLessonTab = 'swap';
+  S.quickLessonSwapData = null;
+  S.quickLessonTeachersData = null;
+  S.quickLessonRoomsData = null;
+  S.freeRoomCtx = null;
+  S.freeTeacherCtx = null;
+  await loadQuickLessonData();
+}
+
 function generateBellSlotsLocal(lessonMin, breakMin, startHhmm, shift2StartHhmm, includeSlot0) {
   const parseMin = (hhmm, fallback) => {
     const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})$/);
@@ -785,6 +1066,8 @@ function closeFeedbackSheet() {
 async function openFeedbackSheet() {
   haptic();
   S.fbSubmitting = false;
+  S.fbDraftTitle = '';
+  S.fbDraftDetails = '';
   S.feedbackCtx = getCurrentScreenContext();
   S.feedbackOpen = true;
   const ov = document.getElementById('feedbackOverlay');
@@ -820,6 +1103,12 @@ function renderFeedbackSheet() {
   const stLabels = { new: 'Новая', planned: 'В плане', done: 'Готово', rejected: 'Закрыто' };
   let body = '';
   if (S.feedbackTab === 'new') {
+    const photoPreviewHtml = S.fbPhotoFile ? `
+      <div style="display:flex;align-items:center;gap:8px;width:100%">
+        ${S.fbPhotoPreviewUrl ? `<img class="fb-photo-thumb" src="${E(S.fbPhotoPreviewUrl)}" alt="Превью фото" />` : ''}
+        <span class="tch-subj" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${E(S.fbPhotoFile.name || 'Фото прикреплено')}</span>
+        <button type="button" class="btn-mini" data-action="removeFbPhoto">✕ Убрать</button>
+      </div>` : '';
     body = `
       <form id="feedbackForm">
         <div class="field-lbl">Тип заметки</div>
@@ -832,11 +1121,18 @@ function renderFeedbackSheet() {
         </div>
         <div style="margin-bottom:8px">
           <label class="field-lbl">Что добавить или поправить</label>
-          <input id="fbTitleInput" class="hig-input" placeholder="Коротко: например, фильтр по этажам" required />
+          <input id="fbTitleInput" class="hig-input" value="${E(S.fbDraftTitle || '')}" placeholder="Коротко: например, фильтр по этажам" required />
         </div>
-        <div style="margin-bottom:10px">
+        <div style="margin-bottom:8px">
           <label class="field-lbl">Подробности (необязательно)</label>
-          <textarea id="fbDetailsInput" class="hig-textarea" placeholder="Как это должно работать и зачем нужно"></textarea>
+          <textarea id="fbDetailsInput" class="hig-textarea" placeholder="Как это должно работать и зачем нужно">${E(S.fbDraftDetails || '')}</textarea>
+        </div>
+        <div class="fb-photo-box">
+          <div style="flex:1 1 180px">
+            <label class="field-lbl" style="margin-bottom:3px">📷 Скриншот / фото (до 5 МБ, опционально)</label>
+            <input id="fbPhotoInput" type="file" accept="image/*" style="width:100%;font-size:12.5px" />
+          </div>
+          ${photoPreviewHtml}
         </div>
         <button class="btn" style="width:100%;justify-content:center" type="submit"${S.fbSubmitting ? ' disabled' : ''}>${S.fbSubmitting ? 'Сохраняем...' : 'Сохранить заметку'}</button>
       </form>`;
@@ -847,11 +1143,14 @@ function renderFeedbackSheet() {
         <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px">
           ${['new', 'planned', 'done'].map(st => `<button class="jump-btn" style="${it.status === st ? 'background:var(--btn);color:var(--btntxt);border-color:var(--btn)' : ''}" data-fb-status="${st}" data-fb-id="${it.id}">${stLabels[st]}</button>`).join('')}
         </div>` : '';
+      const photoBtn = (it.has_photo || it.photo_url)
+        ? `<button type="button" class="btn-mini" data-view-fb-photo="${it.id}">🖼 Фото</button>`
+        : '';
       return `
         <div class="simple-row" style="flex-direction:column;align-items:stretch;gap:3px">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
             <span style="font-weight:700;font-size:13.5px">#${it.id} · ${E(it.title)}</span>
-            <span class="room-pill">${E(stLabels[it.status] || it.status)}</span>
+            <span style="display:inline-flex;align-items:center;gap:5px">${photoBtn}<span class="room-pill">${E(stLabels[it.status] || it.status)}</span></span>
           </div>
           <div class="tch-subj">${E(it.screen_context || '')} · ${E(it.created_at || '')}</div>
           ${it.details ? `<div style="font-size:12.5px;margin-top:2px">${E(it.details)}</div>` : ''}

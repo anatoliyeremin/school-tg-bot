@@ -64,6 +64,7 @@ from src.services.pdf_io import export_day_schedule_pdf, export_schedule_pdf
 from src.services.schedule_edit import (
     compute_valid_swap_targets,
     find_free_rooms_for_slot,
+    find_free_teachers_for_slot,
     validate_and_prepare_master_swap,
 )
 from src.services.schedule_view import (
@@ -77,6 +78,7 @@ from src.services.substitutions import (
     build_cancel_override,
     build_replace_override,
     build_room_change_override,
+    build_teacher_change_override,
     compact_class_day,
     find_affected_lessons,
     leave_classes_without_replacement,
@@ -96,6 +98,28 @@ _STATIC_DIR = Path(__file__).resolve().parent / "static"
 REPO_KEY = web.AppKey("repo", SchoolRepository)
 CONFIG_KEY = web.AppKey("config", Config)
 BOT_KEY = web.AppKey("bot", object)
+YEAR_DRAFTS_KEY = web.AppKey("year_drafts", dict)
+
+_MAX_FEEDBACK_PHOTO_BYTES = 5 * 1024 * 1024
+
+
+def _detect_image_type(raw: bytes) -> tuple[str, str] | None:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png", "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg", "image/jpeg"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ".webp", "image/webp"
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif", "image/gif"
+    return None
+
+
+def _serialize_feedback_item(item: FeedbackItem) -> dict[str, Any]:
+    data = item.model_dump()
+    data["has_photo"] = bool(item.photo_path)
+    data["photo_url"] = f"/api/feedback/{item.id}/photo" if (item.id and item.photo_path) else ""
+    return data
 
 
 @dataclass(frozen=True)
@@ -476,9 +500,11 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
     app = web.Application(client_max_size=8 * 1024 * 1024, middlewares=[gzip_json_middleware])
     app[REPO_KEY] = repo
     app[CONFIG_KEY] = config
+    app[YEAR_DRAFTS_KEY] = {}
     if bot is not None:
         app[BOT_KEY] = bot
     excel_previews: dict[str, tuple[Any, Any]] = {}
+    feedback_photos_dir = Path(repo.db_path).parent / "feedback_photos"
     assets = _StaticAssetBundle(_STATIC_DIR)
 
     async def _resolve_request_user(request: web.Request) -> dict:
@@ -2046,8 +2072,9 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
 
     async def handle_admin_year_generate(request: web.Request) -> web.Response:
         await _require_admin(request)
-        payload = await request.json() if request.can_read_body else {}
+        payload = await _read_json_object(request, allow_empty=True)
         preserve_days = bool(payload.get("preserve_days", False))
+        preview = bool(payload.get("preview", False))
         classes = await repo.get_classes()
         rooms = await repo.get_rooms()
         teachers = await repo.get_teachers()
@@ -2065,14 +2092,93 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
         )
         if not res.success:
             return web.json_response({"error": "\n".join(res.errors), "warnings": res.warnings}, status=400)
-        await repo.save_master_schedule(res.lessons, res.canteen_assignments)
+        if not preview:
+            await repo.save_master_schedule(res.lessons, res.canteen_assignments)
+            return web.json_response(
+                {
+                    "ok": True,
+                    "metrics": res.metrics.model_dump() if res.metrics else None,
+                    "warnings": res.warnings,
+                }
+            )
+
+        draft_id = uuid.uuid4().hex[:12]
+        drafts = app[YEAR_DRAFTS_KEY]
+        while len(drafts) >= 3:
+            oldest_key = next(iter(drafts))
+            drafts.pop(oldest_key, None)
+        drafts[draft_id] = {
+            "lessons": res.lessons,
+            "canteen_assignments": res.canteen_assignments,
+            "metrics": res.metrics,
+            "warnings": res.warnings,
+        }
+
+        ordered_classes = sorted(classes, key=lambda c: (c.grade, c.name))
+        cls_shift_map = {c.name: c.shift for c in ordered_classes}
+        summary_by_class: dict[str, dict[str, list[dict[str, Any]]]] = {
+            c.name: {str(d): [] for d in range(5)} for c in ordered_classes
+        }
+        for les in sorted(res.lessons, key=lambda x: (x.class_name, x.day, x.global_slot)):
+            bucket = summary_by_class.setdefault(les.class_name, {str(d): [] for d in range(5)})
+            c_shift = cls_shift_map.get(les.class_name, 1)
+            bucket[str(les.day)].append(
+                {
+                    "global_slot": les.global_slot,
+                    "local_slot": global_to_shift_lesson(les.global_slot, c_shift),
+                    "subject": les.subject,
+                    "subject_2": les.subject_2,
+                    "teacher_1": les.teacher_1,
+                    "teacher_2": les.teacher_2,
+                    "room_1": les.room_1,
+                    "room_2": les.room_2,
+                    "is_split": les.is_split,
+                }
+            )
+
         return web.json_response(
             {
                 "ok": True,
+                "preview": True,
+                "draft_id": draft_id,
                 "metrics": res.metrics.model_dump() if res.metrics else None,
                 "warnings": res.warnings,
+                "classes": [c.name for c in ordered_classes],
+                "summary_by_class": summary_by_class,
             }
         )
+
+    async def handle_admin_year_generate_apply(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        try:
+            payload = await _read_json_object(request)
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        draft_id = str(payload.get("draft_id") or "").strip()
+        if not draft_id:
+            return web.json_response({"error": "Укажите draft_id"}, status=400)
+        draft = app[YEAR_DRAFTS_KEY].pop(draft_id, None)
+        if not draft:
+            return web.json_response({"error": "Черновик расписания не найден или устарел"}, status=404)
+        await repo.save_master_schedule(draft["lessons"], draft["canteen_assignments"])
+        return web.json_response(
+            {
+                "ok": True,
+                "metrics": draft["metrics"].model_dump() if draft["metrics"] else None,
+                "warnings": draft["warnings"],
+            }
+        )
+
+    async def handle_admin_year_generate_discard(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        try:
+            payload = await _read_json_object(request, allow_empty=True)
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        draft_id = str(payload.get("draft_id") or "").strip()
+        if draft_id:
+            app[YEAR_DRAFTS_KEY].pop(draft_id, None)
+        return web.json_response({"ok": True})
 
     # ------------------------------------------------------------------
     # Admin: «День» (/day — candidates, manual replace, no-replacement, swap, broadcast)
@@ -2514,6 +2620,215 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
             }
         )
 
+    async def handle_admin_free_teachers(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        date_str = request.query.get("date", "").strip()
+        scope_q = request.query.get("scope", "").strip().lower()
+        day_raw = request.query.get("day", "").strip()
+        absent: list[str] = []
+        if date_str and scope_q != "master":
+            try:
+                date_str = parse_date_str(date_str).isoformat()
+                wd = date_to_weekday(date_str)
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            day = _parse_int_in_range(day_raw, 0, 4) if day_raw else wd
+            if day is None:
+                return web.json_response({"error": "Некорректный день (ожидается 0..4)"}, status=400)
+            lessons, _, _ = await get_effective_day_schedule(repo, date_str)
+            absent = await repo.get_absent_teachers(date_str)
+        else:
+            date_str = ""
+            day = _parse_int_in_range(day_raw, 0, 4)
+            if day is None:
+                return web.json_response({"error": "Укажите day (0..4) или date"}, status=400)
+            lessons = await repo.get_master_schedule(day=day)
+
+        slot = _parse_int_in_range(request.query.get("slot", ""), 1, 13)
+        if slot is None:
+            return web.json_response({"error": "Некорректный слот (ожидается 1..13)"}, status=400)
+
+        subject = request.query.get("subject", "").strip()
+        current_teacher = request.query.get("current_teacher", "").strip()
+        exclude_teacher = request.query.get("exclude_teacher", "").strip()
+        lessons_in_slot = [l for l in lessons if l.global_slot == slot]
+        teachers = await repo.get_teachers()
+        result = find_free_teachers_for_slot(
+            lessons_in_slot,
+            lessons,
+            teachers,
+            day=day,
+            slot=slot,
+            subject=subject,
+            current_teacher=current_teacher,
+            exclude_teacher=exclude_teacher,
+            absent_teachers=absent,
+        )
+        return web.json_response({"ok": True, "day": day, "slot": slot, "date": date_str, **result})
+
+    async def handle_admin_change_teacher(request: web.Request) -> web.Response:
+        await _require_admin(request)
+        try:
+            payload = await _read_json_object(request)
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+        scope = str(payload.get("scope") or "").strip().lower()
+        if scope not in ("day", "master"):
+            return web.json_response({"error": "Некорректный scope (ожидается 'day' или 'master')"}, status=400)
+        class_name = str(payload.get("class_name") or "").strip()
+        global_slot = _parse_int_in_range(payload.get("global_slot"), 1, 13)
+        if not class_name or global_slot is None:
+            return web.json_response({"error": "Укажите class_name и global_slot (1..13)"}, status=400)
+
+        date_str = str(payload.get("date") or "").strip()
+        absent_set: set[str] = set()
+        existing_ov = None
+        if scope == "day":
+            if not date_str:
+                return web.json_response({"error": "Укажите дату (date) для смены учителя на день"}, status=400)
+            try:
+                date_str = parse_date_str(date_str).isoformat()
+                wd = date_to_weekday(date_str)
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            day = wd
+            lessons, _, _ = await get_effective_day_schedule(repo, date_str)
+            absent_set = set(await repo.get_absent_teachers(date_str))
+            existing_ovs = await repo.get_daily_overrides(date_str, class_name=class_name)
+            existing_ov = next((o for o in existing_ovs if o.global_slot == global_slot), None)
+        else:
+            day_val = _parse_int_in_range(payload.get("day"), 0, 4)
+            if day_val is None:
+                return web.json_response({"error": "Укажите день недели day (0..4)"}, status=400)
+            day = day_val
+            lessons = await repo.get_master_schedule(day=day)
+
+        target = next((l for l in lessons if l.class_name == class_name and l.global_slot == global_slot), None)
+        if target is None:
+            return web.json_response(
+                {"error": f"Урок класса {class_name} (слот {global_slot}) не найден"},
+                status=400,
+            )
+
+        group = _parse_int_in_range(payload.get("group"), 1, 2) or 1
+        req_t1 = str(payload.get("new_teacher_1") or "").strip() if payload.get("new_teacher_1") is not None else ""
+        req_t2 = str(payload.get("new_teacher_2") or "").strip() if payload.get("new_teacher_2") is not None else ""
+        single_t = str(payload.get("new_teacher") or "").strip() if payload.get("new_teacher") is not None else ""
+        if not req_t1 and not req_t2 and single_t:
+            if target.is_split and group == 2:
+                req_t2 = single_t
+            else:
+                req_t1 = single_t
+
+        if not req_t1 and not (target.is_split and req_t2):
+            return web.json_response({"error": "Укажите нового учителя"}, status=400)
+
+        final_t1 = req_t1 or target.teacher_1
+        final_t2 = (req_t2 or target.teacher_2) if target.is_split else None
+        if target.is_split and final_t1 and final_t2 and final_t1 == final_t2:
+            return web.json_response(
+                {"error": f"Для делённого урока 1-я и 2-я группы должны быть у разных учителей ({final_t1})"},
+                status=400,
+            )
+
+        teachers = await repo.get_teachers()
+        teacher_map = {t.name: t for t in teachers}
+        others_in_slot = [l for l in lessons if l.global_slot == global_slot and l.class_name != class_name]
+        busy_classes: dict[str, list[str]] = {}
+        day_load_other: dict[str, int] = {}
+        for les in lessons:
+            is_same_target = les.class_name == class_name and les.global_slot == global_slot
+            t_names = [les.teacher_1] + ([les.teacher_2] if (les.is_split and les.teacher_2) else [])
+            for tn in t_names:
+                if not tn:
+                    continue
+                if not is_same_target:
+                    day_load_other[tn] = day_load_other.get(tn, 0) + 1
+                if les.global_slot == global_slot and les.class_name != class_name:
+                    busy_classes.setdefault(tn, []).append(les.class_name)
+
+        requested_teachers: list[str] = []
+        if req_t1:
+            requested_teachers.append(req_t1)
+        if target.is_split and req_t2:
+            requested_teachers.append(req_t2)
+
+        slot_key = f"{day}:{global_slot}"
+        for t_name in requested_teachers:
+            t_obj = teacher_map.get(t_name)
+            if t_obj is None:
+                return web.json_response({"error": f"Учитель «{t_name}» не найден"}, status=400)
+            if t_name in absent_set:
+                return web.json_response({"error": f"Учитель {t_name} отмечен как отсутствующий"}, status=400)
+            if t_name in busy_classes:
+                occ = ", ".join(sorted(set(busy_classes[t_name])))
+                return web.json_response(
+                    {"error": f"Учитель {t_name} уже ведёт урок в {occ}"},
+                    status=400,
+                )
+            if day in t_obj.unavailable_days:
+                return web.json_response(
+                    {"error": f"У {t_name} методический/выходной день"},
+                    status=400,
+                )
+            if slot_key in t_obj.unavailable_slots:
+                return web.json_response(
+                    {"error": f"Слот {slot_key} запрещён в правилах учителя {t_name}"},
+                    status=400,
+                )
+            if t_obj.max_hours_per_day > 0 and (day_load_other.get(t_name, 0) + 1) > t_obj.max_hours_per_day:
+                return web.json_response(
+                    {"error": f"Учитель {t_name} достиг лимита уроков в день ({t_obj.max_hours_per_day})"},
+                    status=400,
+                )
+
+        if scope == "day":
+            reason = str(payload.get("reason") or "").strip() or "Смена учителя"
+            ov = existing_ov
+            if req_t1:
+                ov = build_teacher_change_override(
+                    target,
+                    final_t1,
+                    date_str=date_str,
+                    group=1,
+                    existing_override=ov,
+                    reason=reason,
+                )
+            if target.is_split and req_t2 and final_t2:
+                ov = build_teacher_change_override(
+                    target,
+                    final_t2,
+                    date_str=date_str,
+                    group=2,
+                    existing_override=ov,
+                    reason=reason,
+                )
+            if ov is not None:
+                await repo.save_daily_override(ov)
+        else:
+            updated = await repo.update_master_lesson_teacher(
+                class_name,
+                day,
+                global_slot,
+                new_teacher_1=final_t1 if req_t1 else None,
+                new_teacher_2=final_t2 if (target.is_split and req_t2) else None,
+            )
+            if not updated:
+                return web.json_response({"error": "Не удалось обновить учителя в основном расписании"}, status=400)
+
+        return web.json_response(
+            {
+                "ok": True,
+                "scope": scope,
+                "class_name": class_name,
+                "day": day,
+                "global_slot": global_slot,
+                "teacher_1": final_t1,
+                "teacher_2": final_t2,
+            }
+        )
+
     async def handle_admin_swap_targets(request: web.Request) -> web.Response:
         await _require_admin(request)
         class_name = request.query.get("class_name", "").strip()
@@ -2882,18 +3197,66 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
         user_info = await _resolve_request_user(request)
         if not user_info.get("authenticated") or not user_info.get("user_id"):
             return web.json_response({"error": "Требуется авторизация через Telegram"}, status=401)
-        payload = await request.json()
-        title = str(payload.get("title") or "").strip()
+
+        fields: dict[str, str] = {}
+        photo_bytes: bytes | None = None
+        photo_ext = ""
+        ctype = (request.content_type or "").lower()
+        if ctype.startswith("multipart/"):
+            reader = await request.multipart()
+            while (part := await reader.next()) is not None:
+                fname = (part.name or "").strip()
+                if fname == "photo":
+                    chunks: list[bytes] = []
+                    total = 0
+                    while True:
+                        chunk = await part.read_chunk(size=65536)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > _MAX_FEEDBACK_PHOTO_BYTES:
+                            return web.json_response(
+                                {"error": "Размер фотографии не должен превышать 5 МБ"},
+                                status=400,
+                            )
+                        chunks.append(chunk)
+                    raw_img = b"".join(chunks)
+                    if raw_img:
+                        detected = _detect_image_type(raw_img)
+                        if detected is None:
+                            return web.json_response(
+                                {"error": "Поддерживаются только изображения PNG, JPEG, WEBP или GIF"},
+                                status=400,
+                            )
+                        photo_ext, _ = detected
+                        photo_bytes = raw_img
+                elif fname in {"title", "details", "category", "priority", "screen_context"}:
+                    fields[fname] = (await part.text(encoding="utf-8")).strip()
+        else:
+            payload = await request.json()
+            if isinstance(payload, dict):
+                for k in ("title", "details", "category", "priority", "screen_context"):
+                    if payload.get(k) is not None:
+                        fields[k] = str(payload.get(k))
+
+        title = str(fields.get("title") or "").strip()
         if not title:
             return web.json_response({"error": "Опишите идею или замечание"}, status=400)
-        cat = str(payload.get("category") or "feature").strip()
+        cat = str(fields.get("category") or "feature").strip()
         if cat not in {"feature", "ui", "bug", "question"}:
             cat = "feature"
-        prio = str(payload.get("priority") or "normal").strip()
+        prio = str(fields.get("priority") or "normal").strip()
         if prio not in {"low", "normal", "high"}:
             prio = "normal"
-        ctx = str(payload.get("screen_context") or "").strip()[:180]
-        details = str(payload.get("details") or "").strip()[:2000]
+        ctx = str(fields.get("screen_context") or "").strip()[:180]
+        details = str(fields.get("details") or "").strip()[:2000]
+
+        saved_photo_name = ""
+        if photo_bytes is not None and photo_ext:
+            feedback_photos_dir.mkdir(parents=True, exist_ok=True)
+            saved_photo_name = f"{uuid.uuid4().hex}{photo_ext}"
+            (feedback_photos_dir / saved_photo_name).write_bytes(photo_bytes)
+
         item = FeedbackItem(
             created_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
             user_id=int(user_info["user_id"]),
@@ -2905,9 +3268,10 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
             screen_context=ctx,
             title=title[:180],
             details=details,
+            photo_path=saved_photo_name,
         )
         saved = await repo.add_feedback(item)
-        return web.json_response({"ok": True, "item": saved.model_dump()})
+        return web.json_response({"ok": True, "item": _serialize_feedback_item(saved)})
 
     async def handle_feedback_list(request: web.Request) -> web.Response:
         user_info = await _resolve_request_user(request)
@@ -2916,7 +3280,32 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
         status_f = request.query.get("status", "").strip() or None
         uid_filter = None if user_info.get("is_admin") else int(user_info["user_id"])
         items = await repo.list_feedback(user_id=uid_filter, status=status_f, limit=200)
-        return web.json_response({"items": [it.model_dump() for it in items]})
+        return web.json_response({"items": [_serialize_feedback_item(it) for it in items]})
+
+    async def handle_feedback_photo(request: web.Request) -> web.Response:
+        user_info = await _resolve_request_user(request)
+        if not user_info.get("authenticated") or not user_info.get("user_id"):
+            return web.json_response({"error": "Требуется авторизация через Telegram"}, status=401)
+        item_id = _parse_int_in_range(request.match_info.get("id", ""), 1, 10_000_000)
+        if item_id is None:
+            return web.json_response({"error": "Некорректный ID заметки"}, status=400)
+        item = await repo.get_feedback_item(item_id)
+        if item is None or not item.photo_path:
+            return web.json_response({"error": "Изображение не найдено"}, status=404)
+        if not user_info.get("is_admin") and int(item.user_id) != int(user_info["user_id"]):
+            raise web.HTTPForbidden(text='{"error":"Недостаточно прав"}', content_type="application/json")
+        base_dir = feedback_photos_dir.resolve()
+        photo_file = (base_dir / item.photo_path).resolve()
+        if not photo_file.is_relative_to(base_dir) or not photo_file.is_file():
+            return web.json_response({"error": "Файл изображения не найден"}, status=404)
+        raw = photo_file.read_bytes()
+        detected = _detect_image_type(raw)
+        content_type = detected[1] if detected else "application/octet-stream"
+        return web.Response(
+            body=raw,
+            content_type=content_type,
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
 
     async def handle_admin_feedback_get(request: web.Request) -> web.Response:
         await _require_admin_or_export_token(request)
@@ -2930,7 +3319,7 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
                 charset="utf-8",
                 headers={"Cache-Control": "no-store"},
             )
-        return web.json_response({"items": [it.model_dump() for it in items]})
+        return web.json_response({"items": [_serialize_feedback_item(it) for it in items]})
 
     async def handle_admin_feedback_status(request: web.Request) -> web.Response:
         await _require_admin(request)
@@ -2943,7 +3332,7 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
         updated = await repo.update_feedback_status(item_id, status, admin_note=admin_note)
         if not updated:
             return web.json_response({"error": "Заметка не найдена"}, status=404)
-        return web.json_response({"ok": True, "item": updated.model_dump()})
+        return web.json_response({"ok": True, "item": _serialize_feedback_item(updated)})
 
     async def handle_admin_feedback_send_to_chat(request: web.Request) -> web.Response:
         user_info = await _require_admin(request)
@@ -3004,6 +3393,8 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
     app.router.add_post("/api/admin/year/excel/preview", handle_admin_year_excel_preview)
     app.router.add_post("/api/admin/year/excel/save", handle_admin_year_excel_save)
     app.router.add_post("/api/admin/year/generate", handle_admin_year_generate)
+    app.router.add_post("/api/admin/year/generate/apply", handle_admin_year_generate_apply)
+    app.router.add_post("/api/admin/year/generate/discard", handle_admin_year_generate_discard)
     app.router.add_get("/api/admin/day", handle_admin_day_get)
     app.router.add_post("/api/admin/day/build", handle_admin_day_build)
     app.router.add_post("/api/admin/day/override/delete", handle_admin_day_override_delete)
@@ -3014,6 +3405,8 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
     app.router.add_post("/api/admin/day/broadcast", handle_admin_day_broadcast)
     app.router.add_get("/api/admin/free-rooms", handle_admin_free_rooms)
     app.router.add_post("/api/admin/schedule/change-room", handle_admin_change_room)
+    app.router.add_get("/api/admin/free-teachers", handle_admin_free_teachers)
+    app.router.add_post("/api/admin/schedule/change-teacher", handle_admin_change_teacher)
     app.router.add_get("/api/admin/schedule/swap-targets", handle_admin_swap_targets)
     app.router.add_post("/api/admin/master/swap", handle_admin_master_swap)
     app.router.add_get("/api/admin/ktp", handle_admin_ktp_get)
@@ -3023,6 +3416,7 @@ def create_webapp(repo: SchoolRepository, config: Config, bot: Any = None) -> we
     app.router.add_get("/api/admin/ktp/export.xlsx", handle_admin_ktp_export)
     app.router.add_post("/api/feedback", handle_feedback_create)
     app.router.add_get("/api/feedback", handle_feedback_list)
+    app.router.add_get("/api/feedback/{id}/photo", handle_feedback_photo)
     app.router.add_get("/api/admin/feedback", handle_admin_feedback_get)
     app.router.add_post("/api/admin/feedback/status", handle_admin_feedback_status)
     app.router.add_post("/api/admin/feedback/send-to-chat", handle_admin_feedback_send_to_chat)
